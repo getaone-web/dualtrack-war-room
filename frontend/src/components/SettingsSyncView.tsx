@@ -12,7 +12,7 @@ import {
   requestBrowserNotificationPermission,
   sendTestBrowserNotification,
 } from '../services/browserNotifyService';
-import { fetchGasSnapshot, triggerTestTelegram } from '../services/gasSyncService';
+import { fetchGasSnapshot, triggerTestAlert } from '../services/gasSyncService';
 import { buildWeeklyGeminiPrompt, generateGeminiBriefing } from '../services/geminiService';
 import type {
   MarketRegime,
@@ -81,17 +81,17 @@ export function SettingsSyncView({
     }
   };
 
-  const handleTestTelegram = async () => {
+  const handleTestAlert = async () => {
     if (!gasUrl || !gasToken) {
       setStatusMsg('請先設定 GAS URL 與 Secret Token。');
       return;
     }
     try {
-      setStatusMsg('發送 Telegram 測試推播中...');
-      const res = await triggerTestTelegram(gasUrl, gasToken);
+      setStatusMsg('發送 Gmail 測試戰報信中...');
+      const res = await triggerTestAlert(gasUrl, gasToken);
       setStatusMsg(res.message);
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : 'Telegram 推播失敗');
+      setStatusMsg(err instanceof Error ? err.message : '測試戰報信發送失敗');
     }
   };
 
@@ -160,7 +160,7 @@ export function SettingsSyncView({
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h1 className="text-lg font-bold text-[var(--ink-primary)]">
-              私人 Google Apps Script 同步與 Telegram 推播
+              私人 Google Apps Script 同步與 Gmail 戰報推播
             </h1>
             <p className="text-xs text-[var(--ink-muted)]">
               目前資料來源：{snapshot.source === 'gas' ? 'Google 試算表即時同步' : '內建 2026-12-13 快照'} ·
@@ -214,11 +214,11 @@ export function SettingsSyncView({
           </button>
           <button
             type="button"
-            onClick={handleTestTelegram}
+            onClick={handleTestAlert}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-3.5 py-2 text-xs font-bold text-[var(--ink-primary)] hover:border-[var(--border-strong)] cursor-pointer"
           >
             <PaperPlaneTilt size={15} weight="bold" aria-hidden="true" />
-            <span>發送 Telegram 測試推播</span>
+            <span>發送 Gmail 測試戰報信</span>
           </button>
           <button
             type="button"

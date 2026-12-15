@@ -14,6 +14,7 @@ function getConfig_() {
   const props = PropertiesService.getScriptProperties();
   return {
     apiSecret: props.getProperty('API_SECRET') || '',
+    alertEmail: props.getProperty('ALERT_EMAIL') || Session.getEffectiveUser().getEmail() || 'getaone@gmail.com',
     tgBotToken: props.getProperty('TG_BOT_TOKEN') || '',
     tgChatId: props.getProperty('TG_CHAT_ID') || '',
     warRoomUrl: props.getProperty('WAR_ROOM_URL') || 'https://getaone-web.github.io/dualtrack-war-room/',
@@ -49,13 +50,17 @@ function doGet(e) {
       const raw = PropertiesService.getScriptProperties().getProperty('USER_HOLDINGS_JSON');
       return jsonOutput_({ ok: true, data: raw ? JSON.parse(raw) : null });
     }
-    if (action === 'test_telegram') {
-      sendTelegramMessage_(
-        '<b>雙軌戰情室 · 連線測試成功</b>\n\nGoogle Apps Script 已成功連接您的 Telegram Bot，盤中急件與收盤戰報已就緒。\n\n<a href="' +
-          cfg.warRoomUrl +
-          '">開啟雙軌戰情室</a>'
-      );
-      return jsonOutput_({ ok: true, message: '已發送測試訊息至 Telegram！' });
+    if (action === 'test_email' || action === 'test_telegram') {
+      const subject = '📊 雙軌戰情室｜Gmail 連線測試成功';
+      const bodyHtml =
+        '<p>Google Apps Script 已成功連接您的 Gmail 戰報信箱（<b>' +
+        cfg.alertEmail +
+        '</b>），盤中觸價急件與台美股收盤戰報已就緒。</p>' +
+        '<p><a href="' +
+        cfg.warRoomUrl +
+        '" style="display:inline-block;padding:10px 16px;background:#1E3A5F;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;">開啟雙軌戰情室</a></p>';
+      dispatchAlert_(subject, bodyHtml);
+      return jsonOutput_({ ok: true, message: '已發送測試戰報信至 ' + cfg.alertEmail + '！' });
     }
     return jsonOutput_({ ok: false, error: 'Unknown action: ' + action });
   } catch (err) {
@@ -346,7 +351,33 @@ function fetchQuotesServerSide_(symbols) {
   return out;
 }
 
-// ---------- Telegram Push & Triggers ----------
+// ---------- Gmail & Optional Telegram Push ----------
+
+function wrapEmailHtml_(title, bodyHtml) {
+  return (
+    '<div style="background:#F6F5F1;padding:24px 16px;font-family:-apple-system,BlinkMacSystemFont,\'Noto Sans TC\',sans-serif;color:#111827;">' +
+    '<div style="max-width:640px;margin:0 auto;background:#FFFFFF;border:1px solid #E4E2DA;border-radius:14px;overflow:hidden;">' +
+    '<div style="background:#1E3A5F;color:#FFFFFF;padding:16px 20px;">' +
+    '<div style="font-size:16px;font-weight:700;">' +
+    title +
+    '</div>' +
+    '<div style="font-size:12px;opacity:0.85;margin-top:2px;">DualTrack Desk · VCP × Rule #1 &amp; 4M</div>' +
+    '</div>' +
+    '<div style="padding:20px;font-size:14px;line-height:1.65;">' +
+    bodyHtml +
+    '</div></div></div>'
+  );
+}
+
+function sendGmailMessage_(subject, bodyHtml) {
+  const cfg = getConfig_();
+  if (!cfg.alertEmail) return;
+  MailApp.sendEmail({
+    to: cfg.alertEmail,
+    subject: subject,
+    htmlBody: wrapEmailHtml_(subject, bodyHtml),
+  });
+}
 
 function sendTelegramMessage_(htmlText) {
   const cfg = getConfig_();
@@ -363,6 +394,14 @@ function sendTelegramMessage_(htmlText) {
     }),
     muteHttpExceptions: true,
   });
+}
+
+function dispatchAlert_(subject, bodyHtml) {
+  sendGmailMessage_(subject, bodyHtml);
+  const cfg = getConfig_();
+  if (cfg.tgBotToken && cfg.tgChatId) {
+    sendTelegramMessage_('<b>' + subject + '</b>\n\n' + bodyHtml.replace(/<[^>]+>/g, ''));
+  }
 }
 
 function evaluateSignalsServerSide_(snapshot, quotes) {
@@ -461,7 +500,8 @@ function checkIntradayAlerts() {
   pushItems('P2', res.p2, '🚀');
 
   if (lines.length > 0) {
-    sendTelegramMessage_('<b>⚡ 雙軌戰情室｜盤中即時觸價急件</b>\n\n' + lines.join('\n'));
+    const bodyHtml = '<ul><li>' + lines.join('</li><li>') + '</li></ul>';
+    dispatchAlert_('⚡ 雙軌戰情室｜盤中即時觸價急件', bodyHtml);
     props.setProperty(todayKey, JSON.stringify(sent));
   }
 }
@@ -474,51 +514,53 @@ function sendDailyBriefing_(label) {
   const quotes = fetchQuotesServerSide_(allSyms.filter((v, i, a) => a.indexOf(v) === i));
   const res = evaluateSignalsServerSide_(snapshot, quotes);
 
-  const fmt = (arr, icon) =>
+  const fmt = (arr) =>
     arr.length === 0
-      ? '  （無）'
-      : arr
+      ? '<p style="color:#57534E;margin:4px 0;">（無）</p>'
+      : '<ul style="margin:6px 0;padding-left:18px;">' +
+        arr
           .map(
             (x) =>
-              '  ' +
-              icon +
-              ' <a href="' +
+              '<li><a href="' +
               cfg.warRoomUrl +
               '?symbol=' +
               encodeURIComponent(x.symbol) +
-              '"><b>' +
+              '" style="color:#1E3A5F;font-weight:700;">' +
               x.symbol +
-              '</b></a> (' +
+              ' ' +
+              x.name +
+              '</a>（現價 ' +
               x.price.toFixed(2) +
-              ')｜' +
-              x.msg
+              '）｜' +
+              x.msg +
+              '</li>'
           )
-          .join('\n');
+          .join('') +
+        '</ul>';
 
-  const text =
-    '<b>📊 雙軌戰情室｜' +
-    label +
-    '</b>\n' +
-    '大盤：' +
+  const bodyHtml =
+    '<p style="margin-top:0;"><b>大盤：</b>' +
     regime.lightLabel +
     '（建議上限 ' +
     regime.exposureCapMin +
-    '%-' +
+    '%–' +
     regime.exposureCapMax +
-    '%）\n' +
-    '融資維持率：' +
+    '%）<br/><b>融資維持率：</b>' +
     regime.twMarginRatioPct +
-    '%\n\n' +
-    '<b>🚨 P0 停損警戒</b>\n' +
-    fmt(res.p0, '•') +
-    '\n\n<b>🎯 P1 左側甜蜜買點</b>\n' +
-    fmt(res.p1, '•') +
-    '\n\n<b>🚀 P2 右側突破射程</b>\n' +
-    fmt(res.p2, '•') +
-    '\n\n<b>🛑 P4 紀律攔截（禁止買進）</b>\n' +
-    fmt(res.p4, '•');
+    '%</p>' +
+    '<h3 style="color:#C81E1E;margin:14px 0 4px;">🚨 P0 停損警戒</h3>' +
+    fmt(res.p0) +
+    '<h3 style="color:#0F766E;margin:14px 0 4px;">🎯 P1 左側甜蜜買點</h3>' +
+    fmt(res.p1) +
+    '<h3 style="color:#1D4ED8;margin:14px 0 4px;">🚀 P2 右側突破射程</h3>' +
+    fmt(res.p2) +
+    '<h3 style="color:#B45309;margin:14px 0 4px;">🛑 P4 紀律攔截（禁止買進）</h3>' +
+    fmt(res.p4) +
+    '<p style="margin-top:16px;"><a href="' +
+    cfg.warRoomUrl +
+    '" style="display:inline-block;padding:10px 16px;background:#1E3A5F;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;">開啟完整戰情室</a></p>';
 
-  sendTelegramMessage_(text);
+  dispatchAlert_('📊 雙軌戰情室｜' + label, bodyHtml);
 }
 
 function sendDailyBriefingTW() {

@@ -76,18 +76,20 @@ export async function fetchHoldingsFromGas(
   return json.ok ? json.data ?? null : null;
 }
 
-export async function triggerTestTelegram(
+export async function triggerTestAlert(
   gasUrl: string,
   token: string
 ): Promise<{ ok: boolean; message: string }> {
-  const url = `${gasUrl.trim()}?action=test_telegram&token=${encodeURIComponent(token.trim())}`;
+  const url = `${gasUrl.trim()}?action=test_email&token=${encodeURIComponent(token.trim())}`;
   const resp = await fetch(url);
   if (!resp.ok) {
     throw new Error(`HTTP ${resp.status}`);
   }
   const json = (await resp.json()) as { ok: boolean; error?: string; message?: string };
   if (!json.ok) {
-    throw new Error(json.error ?? 'Telegram 測試推播失敗');
+    throw new Error(json.error ?? '測試戰報信發送失敗');
   }
-  return { ok: true, message: json.message ?? '已發送測試訊息至 Telegram' };
+  return { ok: true, message: json.message ?? '已發送測試戰報信至您的 Gmail' };
 }
+
+export const triggerTestTelegram = triggerTestAlert;
