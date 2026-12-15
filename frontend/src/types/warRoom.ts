@@ -1,0 +1,247 @@
+export type MarketType = 'US' | 'TW';
+export type MarketLight = 'RED' | 'YELLOW' | 'GREEN';
+export type ColorConvention = 'market' | 'tw' | 'us';
+export type ThemeMode = 'light' | 'dark';
+
+export type TabKey =
+  | 'mission'
+  | 'right'
+  | 'left'
+  | 'portfolio'
+  | 'settings';
+
+export interface MarketRegime {
+  date: string;
+  light: MarketLight;
+  lightLabel: string;
+  exposureCapMin: number;
+  exposureCapMax: number;
+  exposureCapText: string;
+  usWeeklySummary: string;
+  twWeeklySummary: string;
+  twMarginBalanceBillion: number;
+  twMarginDeltaText: string;
+  twMarginRatioPct: number;
+  twMarginRatioNote: string;
+  etfFlowNote: string;
+  leftOversoldStatus: string;
+  weeklyStrategyNote: string;
+}
+
+export type PoolStatusCategory =
+  | 'qualified'
+  | 'strong_candidate'
+  | 'watch_candidate'
+  | 'watching'
+  | 'failed';
+
+export interface RightSidePoolItem {
+  market: MarketType;
+  symbol: string;
+  name: string;
+  sector: string;
+  statusCategory: PoolStatusCategory;
+  statusLabel: string;
+  statusNote: string;
+  snapshotPrice?: number;
+}
+
+export interface RightSideAlertItem {
+  symbol: string;
+  market: MarketType;
+  name: string;
+  tier?: string;
+  sector?: string;
+  snapshotPrice: number;
+  pattern: string;
+  pivotPrice: number;
+  secondaryPivotPrice?: number;
+  maxChasePrice: number;
+  stopLossPrice: number;
+  trailingEma20: number;
+  ma50?: number;
+  ma200?: number;
+  weeksSelected?: number;
+  rsSummary?: string;
+  earningsCleared: boolean;
+  hasWarning: boolean;
+  warningReason?: string;
+  notes: string;
+  googleFinanceUrl?: string;
+}
+
+export interface VcpFourWeekEntry {
+  market: MarketType;
+  tier: string;
+  symbol: string;
+  name: string;
+  sector: string;
+  weeksLabel: string;
+  latestStatus: string;
+  w3: string;
+  w2: string;
+  w1: string;
+  current: string;
+  summary: string;
+  pivotStopText: string;
+}
+
+export interface Rule1GlobalParams {
+  baseDate: string;
+  years: number;
+  marr: number;
+  mosDiscount: number;
+  aiDiscount: number;
+}
+
+export interface LeftSideRule1Item {
+  symbol: string;
+  market: MarketType;
+  name: string;
+  tierCategory: 'A' | 'B' | 'C';
+  tierLabel: string;
+  rating4M: string;
+  moatSummary: string;
+  snapshotPrice: number;
+  normalizedEps: number;
+  cagr5Y: number;
+  fairPe: number;
+  aiRangeText: string;
+  sheetStatusLabel: string;
+  isRedFlag: boolean;
+  redFlagReason?: string;
+  diagnosisNote: string;
+}
+
+export type ValuationZone =
+  | 'RED_FLAG'
+  | 'MOS_50'
+  | 'AI_70'
+  | 'BELOW_STICKER'
+  | 'NEAR_FAIR'
+  | 'OVERVALUED';
+
+export interface Rule1ComputedValuation {
+  epsUsed: number;
+  cagrUsed: number;
+  fairPeUsed: number;
+  futureEps: number;
+  futureTarget: number;
+  stickerPrice: number;
+  mosPrice: number;
+  aiBuyPrice: number;
+  pctToSticker: number;
+  pctToAiBuy: number;
+  pctToMos: number;
+  zone: ValuationZone;
+}
+
+export interface TrancheEntry {
+  id: string;
+  batch: 1 | 2 | 3;
+  targetWeightPct: 30 | 30 | 40;
+  shares: number;
+  price: number;
+  date: string;
+  note?: string;
+}
+
+export interface HoldingRecord {
+  symbol: string;
+  market: MarketType;
+  name: string;
+  track: 'left_334' | 'right_swing';
+  targetBudgetCurrency: 'USD' | 'TWD';
+  targetBudgetAmount: number;
+  tranches: TrancheEntry[];
+  rightShares?: number;
+  rightAvgCost?: number;
+  rightStopOverride?: number;
+  updatedAt: string;
+}
+
+export interface LiveQuote {
+  symbol: string;
+  price: number;
+  prevClose?: number;
+  change?: number;
+  changePct?: number;
+  extendedPrice?: number;
+  extendedChangePct?: number;
+  updatedAt: string;
+  source: 'finmind' | 'cnbc' | 'gas' | 'worker' | 'snapshot';
+}
+
+export type ActionBucket =
+  | 'P0_URGENT'
+  | 'P1_LEFT_BUY'
+  | 'P2_RIGHT_BREAKOUT'
+  | 'P3_WATCH'
+  | 'P4_BLOCKED';
+
+export interface UnifiedStockSignal {
+  symbol: string;
+  market: MarketType;
+  name: string;
+  sector: string;
+  livePrice: number;
+  quoteSource: LiveQuote['source'];
+  changePct?: number;
+  extendedPrice?: number;
+  extendedChangePct?: number;
+  isDualTrack: boolean;
+  rightPool?: RightSidePoolItem;
+  rightAlert?: RightSideAlertItem;
+  vcp4w?: VcpFourWeekEntry;
+  leftRule1?: LeftSideRule1Item;
+  valuation?: Rule1ComputedValuation;
+  holding?: HoldingRecord;
+  holdingShares: number;
+  holdingAvgCost: number | null;
+  holdingUnrealizedPct: number | null;
+  bucket: ActionBucket;
+  priorityScore: number;
+  headlineAction: string;
+  reasons: string[];
+  guardrails: string[];
+  redLightCapWarning: boolean;
+  isHeldAlert: boolean;
+  distToPivotPct?: number;
+  distToStopPct?: number;
+  isOverExtended?: boolean;
+}
+
+export interface PortfolioExposureSummary {
+  totalCapitalTwd: number;
+  usdTwdRate: number;
+  totalMarketValueTwd: number;
+  rightExposureTwd: number;
+  leftExposureTwd: number;
+  totalExposurePct: number;
+  rightExposurePct: number;
+  leftExposurePct: number;
+  regimeCapMin: number;
+  regimeCapMax: number;
+  remainingToCapPct: number;
+  isOverExposed: boolean;
+}
+
+export interface WarRoomSnapshot {
+  syncedAt: string;
+  source: 'builtin' | 'gas';
+  marketRegimeHistory: MarketRegime[];
+  rightPool: RightSidePoolItem[];
+  rightAlerts: RightSideAlertItem[];
+  vcpFourWeek: VcpFourWeekEntry[];
+  rule1Globals: Rule1GlobalParams;
+  leftRule1: LeftSideRule1Item[];
+}
+
+export interface CandlePoint {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume?: number;
+}

@@ -1,0 +1,537 @@
+/**
+ * DualTrack War Room - Google Apps Script Private Bridge & Telegram Notifier
+ * --------------------------------------------------------------------------
+ * Reads the user's 3 private Google Sheets, serves authenticated JSON to the
+ * DualTrack War Room PWA, stores private 3-3-4 holdings safely, and sends
+ * deduplicated intraday & daily closing briefings to Telegram.
+ */
+
+const SHEET_RIGHT_ID = '1-opmeEVyDhdnekJxaEsc8IeyA7ZDAhT46tC2frs87oU';
+const SHEET_LEFT_ID = '1Zb5lpH9Wg5latlhjGYrL4csHHyLBlGs6Q9Jyncea79o';
+const SHEET_VCP_ID = '1-SWiV3lOaKXkTlfnVDHvUPdolrsjlCP-wbDkGShPrnk';
+
+function getConfig_() {
+  const props = PropertiesService.getScriptProperties();
+  return {
+    apiSecret: props.getProperty('API_SECRET') || '',
+    tgBotToken: props.getProperty('TG_BOT_TOKEN') || '',
+    tgChatId: props.getProperty('TG_CHAT_ID') || '',
+    warRoomUrl: props.getProperty('WAR_ROOM_URL') || 'https://getaone-web.github.io/dualtrack-war-room/',
+  };
+}
+
+function jsonOutput_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(
+    ContentService.MimeType.JSON
+  );
+}
+
+function doGet(e) {
+  const cfg = getConfig_();
+  const params = (e && e.parameter) || {};
+  if (!cfg.apiSecret || params.token !== cfg.apiSecret) {
+    return jsonOutput_({ ok: false, error: 'Unauthorized: invalid token' });
+  }
+
+  const action = params.action || 'snapshot';
+  try {
+    if (action === 'snapshot') {
+      return jsonOutput_({ ok: true, snapshot: buildSnapshot_() });
+    }
+    if (action === 'quotes') {
+      const syms = String(params.symbols || '')
+        .split(',')
+        .map((s) => s.trim().toUpperCase())
+        .filter(Boolean);
+      return jsonOutput_({ ok: true, quotes: fetchQuotesServerSide_(syms) });
+    }
+    if (action === 'holdings') {
+      const raw = PropertiesService.getScriptProperties().getProperty('USER_HOLDINGS_JSON');
+      return jsonOutput_({ ok: true, data: raw ? JSON.parse(raw) : null });
+    }
+    if (action === 'test_telegram') {
+      sendTelegramMessage_(
+        '<b>雙軌戰情室 · 連線測試成功</b>\n\nGoogle Apps Script 已成功連接您的 Telegram Bot，盤中急件與收盤戰報已就緒。\n\n<a href="' +
+          cfg.warRoomUrl +
+          '">開啟雙軌戰情室</a>'
+      );
+      return jsonOutput_({ ok: true, message: '已發送測試訊息至 Telegram！' });
+    }
+    return jsonOutput_({ ok: false, error: 'Unknown action: ' + action });
+  } catch (err) {
+    return jsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+function doPost(e) {
+  const cfg = getConfig_();
+  try {
+    const body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (!cfg.apiSecret || body.token !== cfg.apiSecret) {
+      return jsonOutput_({ ok: false, error: 'Unauthorized' });
+    }
+    if (body.action === 'save_holdings' && body.payload) {
+      PropertiesService.getScriptProperties().setProperty(
+        'USER_HOLDINGS_JSON',
+        JSON.stringify(body.payload)
+      );
+      return jsonOutput_({ ok: true, savedAt: new Date().toISOString() });
+    }
+    return jsonOutput_({ ok: false, error: 'Unsupported POST action' });
+  } catch (err) {
+    return jsonOutput_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
+}
+
+// ---------- Sheet Parsers (mirroring frontend/src/engine/sheetParser.ts) ----------
+
+function normalizeSymbol_(raw, marketHint) {
+  const str = String(raw || '').trim();
+  if (!str) return '';
+  const token = str.split(/[\s(（]/)[0].trim().toUpperCase();
+  const numericOnly = token.replace(/\.0+$/, '');
+  if (/^\d{4,6}$/.test(numericOnly)) return numericOnly + '.TW';
+  if (token.endsWith('.TW') || token.endsWith('.TWO')) return token;
+  if (marketHint && String(marketHint).indexOf('台') >= 0 && /^\d{4,6}[A-Z]?$/.test(numericOnly)) {
+    return numericOnly + '.TW';
+  }
+  return token;
+}
+
+function parseNumber_(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number') return isFinite(raw) ? raw : null;
+  const cleaned = String(raw).replace(/NT\$/gi, '').replace(/\$/g, '').replace(/,/g, '').trim();
+  const m = cleaned.match(/-?\d+(?:\.\d+)?/);
+  return m ? Number(m[0]) : null;
+}
+
+function parseDualPair_(raw) {
+  const parts = String(raw || '').split('/');
+  return {
+    primary: parseNumber_(parts[0]),
+    secondary: parts.length > 1 ? parseNumber_(parts[1]) : null,
+  };
+}
+
+function formatDateIso_(val) {
+  if (val instanceof Date) {
+    return Utilities.formatDate(val, 'Asia/Taipei', 'yyyy-MM-dd');
+  }
+  return String(val || '').slice(0, 10);
+}
+
+function buildSnapshot_() {
+  const ssRight = SpreadsheetApp.openById(SHEET_RIGHT_ID);
+  const ssLeft = SpreadsheetApp.openById(SHEET_LEFT_ID);
+  const ssVcp = SpreadsheetApp.openById(SHEET_VCP_ID);
+
+  // 1. Pool
+  const poolRows = ssRight.getSheetByName('Pool').getDataRange().getValues();
+  const rightPool = [];
+  for (let i = 3; i < poolRows.length; i++) {
+    const r = poolRows[i];
+    if (!r[1]) continue;
+    const market = String(r[0]).indexOf('台') >= 0 ? 'TW' : 'US';
+    const note = String(r[4] || '');
+    let cat = 'failed';
+    let label = '未通過';
+    if (note.indexOf('合格入選') === 0) { cat = 'qualified'; label = '合格入選'; }
+    else if (note.indexOf('強勢候補') === 0) { cat = 'strong_candidate'; label = '強勢候補'; }
+    else if (note.indexOf('轉觀察候補') === 0) { cat = 'watch_candidate'; label = '轉觀察候補'; }
+    else if (note.indexOf('觀察') === 0) { cat = 'watching'; label = '觀察中'; }
+
+    rightPool.push({
+      market: market,
+      symbol: normalizeSymbol_(r[1], r[0]),
+      name: String(r[2] || ''),
+      sector: String(r[3] || ''),
+      statusCategory: cat,
+      statusLabel: label,
+      statusNote: note,
+      snapshotPrice: parseNumber_(note) || undefined,
+    });
+  }
+
+  // 2. VCP Weekly Room (enriched) + Alerts merge
+  const vcpRoomRows = ssVcp.getSheetByName('本週精選戰情室').getDataRange().getValues();
+  const vcpMap = {};
+  for (let i = 1; i < vcpRoomRows.length; i++) {
+    const r = vcpRoomRows[i];
+    if (!r[4]) continue;
+    const sym = normalizeSymbol_(r[4], r[1]);
+    vcpMap[sym] = r;
+  }
+
+  const alertRows = ssRight.getSheetByName('Alerts').getDataRange().getValues();
+  const rightAlerts = [];
+  for (let i = 3; i < alertRows.length; i++) {
+    const r = alertRows[i];
+    if (!r[0]) continue;
+    const sym = normalizeSymbol_(r[0]);
+    const isTw = sym.endsWith('.TW') || sym.endsWith('.TWO');
+    const nameMatch = String(r[0]).match(/\(([^)]+)\)/);
+    const pivots = parseDualPair_(r[3]);
+    const pivot = pivots.primary || 0;
+    const maxChase = parseNumber_(r[4]) || pivot * 1.05;
+    const stopLoss = parseNumber_(r[5]) || 0;
+    const ema20 = parseNumber_(r[6]) || 0;
+    const note = String(r[7] || '');
+    const hasWarn = /⚠️|爆量震盪警示|嚴禁追高/.test(note);
+    const extra = vcpMap[sym];
+
+    rightAlerts.push({
+      symbol: sym,
+      market: isTw ? 'TW' : 'US',
+      name: (extra && String(extra[5])) || (nameMatch ? nameMatch[1] : sym),
+      tier: extra ? String(extra[2]) : undefined,
+      sector: extra ? String(extra[3]) : undefined,
+      snapshotPrice: parseNumber_(r[1]) || 0,
+      pattern: String(r[2] || ''),
+      pivotPrice: pivot,
+      secondaryPivotPrice: pivots.secondary || undefined,
+      maxChasePrice: maxChase,
+      stopLossPrice: stopLoss,
+      trailingEma20: ema20,
+      rsSummary: extra ? String(extra[9]) : undefined,
+      earningsCleared: !/財報風險|財報避雷/.test(note),
+      hasWarning: hasWarn,
+      warningReason: hasWarn ? '爆量震盪警示，待量縮沉澱，嚴禁追高' : undefined,
+      notes: note,
+    });
+  }
+
+  // 3. 4-Week Evolution
+  const fourWRows = ssVcp.getSheetByName('近 4 週趨勢比較').getDataRange().getValues();
+  const vcpFourWeek = [];
+  for (let i = 1; i < fourWRows.length; i++) {
+    const r = fourWRows[i];
+    if (!r[2]) continue;
+    vcpFourWeek.push({
+      market: String(r[0]).indexOf('台') >= 0 ? 'TW' : 'US',
+      tier: String(r[1] || ''),
+      symbol: normalizeSymbol_(r[2], r[0]),
+      name: String(r[3] || ''),
+      sector: String(r[4] || ''),
+      weeksLabel: String(r[5] || ''),
+      latestStatus: String(r[6] || ''),
+      w3: String(r[7] || ''),
+      w2: String(r[8] || ''),
+      w1: String(r[9] || ''),
+      current: String(r[10] || ''),
+      summary: String(r[11] || ''),
+      pivotStopText: String(r[12] || ''),
+    });
+  }
+
+  // 4. Market Regime History
+  const regimeRows = ssVcp.getSheetByName('每週籌碼與市場燈號').getDataRange().getValues();
+  const marketRegimeHistory = [];
+  for (let i = 1; i < regimeRows.length; i++) {
+    const r = regimeRows[i];
+    if (!r[0]) continue;
+    const lightText = String(r[1] || '');
+    const light = lightText.indexOf('紅') >= 0 ? 'RED' : lightText.indexOf('黃') >= 0 ? 'YELLOW' : 'GREEN';
+    const capMatches = String(r[2] || '').match(/(\d+(?:\.\d+)?)\s*%/g) || [];
+    const capMin = capMatches[0] ? parseFloat(capMatches[0]) : 10;
+    const capMax = capMatches[1] ? parseFloat(capMatches[1]) : 20;
+
+    marketRegimeHistory.push({
+      date: formatDateIso_(r[0]),
+      light: light,
+      lightLabel: lightText,
+      exposureCapMin: capMin,
+      exposureCapMax: capMax,
+      exposureCapText: String(r[2] || ''),
+      usWeeklySummary: String(r[3] || ''),
+      twWeeklySummary: String(r[4] || ''),
+      twMarginBalanceBillion: parseNumber_(r[5]) || 0,
+      twMarginDeltaText: String(r[6] || ''),
+      twMarginRatioPct: parseNumber_(r[7]) || 0,
+      twMarginRatioNote: String(r[7] || ''),
+      etfFlowNote: String(r[8] || ''),
+      leftOversoldStatus: String(r[9] || ''),
+      weeklyStrategyNote: String(r[10] || ''),
+    });
+  }
+
+  // 5. Left Rule #1 & 4M
+  const leftSheet = ssLeft.getSheetByName('Rule1_4M獵殺清單');
+  const leftRows = leftSheet.getDataRange().getValues();
+  const globalRow = leftRows[3] || [];
+  const rule1Globals = {
+    baseDate: formatDateIso_(globalRow[2]),
+    years: Number(globalRow[5]) || 5,
+    marr: Number(globalRow[8]) || 0.15,
+    mosDiscount: Number(globalRow[11]) || 0.5,
+    aiDiscount: Number(globalRow[14]) || 0.7,
+  };
+
+  const leftRule1 = [];
+  for (let i = 7; i < leftRows.length; i++) {
+    const r = leftRows[i];
+    const rawSym = String(r[0] || '').trim();
+    if (!rawSym || rawSym.indexOf('平均') >= 0 || rawSym.indexOf('基準') >= 0) break;
+    const sym = normalizeSymbol_(rawSym);
+    const isTw = sym.endsWith('.TW') || sym.endsWith('.TWO');
+    const tierStr = String(r[2] || '');
+    const tierCat = tierStr.indexOf('A級') >= 0 ? 'A' : tierStr.indexOf('C級') >= 0 ? 'C' : 'B';
+    const statusLabel = String(r[17] || '');
+    const diag = String(r[18] || '');
+    const isRedFlag = /🚨|管理層.*紅燈|內控.*缺失|紅燈觀望/.test(statusLabel + ' ' + diag);
+
+    leftRule1.push({
+      symbol: sym,
+      market: isTw ? 'TW' : 'US',
+      name: String(r[1] || ''),
+      tierCategory: tierCat,
+      tierLabel: tierStr,
+      rating4M: String(r[3] || ''),
+      moatSummary: String(r[4] || ''),
+      snapshotPrice: Number(r[5]) || 0,
+      normalizedEps: Number(r[6]) || 0,
+      cagr5Y: Number(r[7]) || 0,
+      fairPe: Number(r[8]) || 20,
+      aiRangeText: String(r[14] || ''),
+      sheetStatusLabel: statusLabel,
+      isRedFlag: isRedFlag,
+      redFlagReason: isRedFlag ? '觸發 4M 管理層／內控紅旗（依紀律強制觀望，禁止買進）' : undefined,
+      diagnosisNote: diag,
+    });
+  }
+
+  return {
+    syncedAt: new Date().toISOString(),
+    source: 'gas',
+    marketRegimeHistory: marketRegimeHistory,
+    rightPool: rightPool,
+    rightAlerts: rightAlerts,
+    vcpFourWeek: vcpFourWeek,
+    rule1Globals: rule1Globals,
+    leftRule1: leftRule1,
+  };
+}
+
+// ---------- Server-side Quote Fetcher (Yahoo v8) ----------
+
+function fetchQuotesServerSide_(symbols) {
+  const out = {};
+  for (let i = 0; i < symbols.length; i++) {
+    const sym = symbols[i];
+    try {
+      const url =
+        'https://query1.finance.yahoo.com/v8/finance/chart/' +
+        encodeURIComponent(sym) +
+        '?range=5d&interval=1d';
+      const resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      if (resp.getResponseCode() !== 200) continue;
+      const json = JSON.parse(resp.getContentText());
+      const meta = json.chart && json.chart.result && json.chart.result[0] && json.chart.result[0].meta;
+      if (!meta || !meta.regularMarketPrice) continue;
+      const price = Number(meta.regularMarketPrice);
+      const prev = Number(meta.chartPreviousClose || meta.previousClose || price);
+      const changePct = prev > 0 ? ((price - prev) / prev) * 100 : 0;
+      out[sym] = {
+        symbol: sym,
+        price: price,
+        prevClose: prev,
+        changePct: changePct,
+        updatedAt: new Date().toISOString(),
+        source: 'gas',
+      };
+    } catch (e) {
+      // ignore per-symbol error
+    }
+  }
+  return out;
+}
+
+// ---------- Telegram Push & Triggers ----------
+
+function sendTelegramMessage_(htmlText) {
+  const cfg = getConfig_();
+  if (!cfg.tgBotToken || !cfg.tgChatId) return;
+  const url = 'https://api.telegram.org/bot' + cfg.tgBotToken + '/sendMessage';
+  UrlFetchApp.fetch(url, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({
+      chat_id: cfg.tgChatId,
+      text: htmlText,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    }),
+    muteHttpExceptions: true,
+  });
+}
+
+function evaluateSignalsServerSide_(snapshot, quotes) {
+  const regime = snapshot.marketRegimeHistory[0];
+  const isRed = regime && regime.light === 'RED';
+  const g = snapshot.rule1Globals;
+  const alerts = { p0: [], p1: [], p2: [], p4: [] };
+
+  snapshot.rightAlerts.forEach(function (a) {
+    const price = (quotes[a.symbol] && quotes[a.symbol].price) || a.snapshotPrice;
+    if (price <= a.stopLossPrice * 1.02) {
+      alerts.p0.push({ symbol: a.symbol, name: a.name, price: price, msg: '觸及/瀕臨停損 ' + a.stopLossPrice });
+    } else if (price > a.maxChasePrice) {
+      alerts.p4.push({ symbol: a.symbol, name: a.name, price: price, msg: '超過 Pivot +5% 上限 (' + a.maxChasePrice + ')' });
+    } else if (a.hasWarning || !a.earningsCleared) {
+      alerts.p4.push({ symbol: a.symbol, name: a.name, price: price, msg: a.warningReason || '爆量/財報風險警示' });
+    } else if (price >= a.pivotPrice * 0.98) {
+      const capTag = isRed ? ' [🔴紅燈限倉 ' + regime.exposureCapMin + '%-' + regime.exposureCapMax + '%]' : '';
+      alerts.p2.push({ symbol: a.symbol, name: a.name, price: price, msg: 'Pivot ' + a.pivotPrice + capTag });
+    }
+  });
+
+  snapshot.leftRule1.forEach(function (l) {
+    const price = (quotes[l.symbol] && quotes[l.symbol].price) || l.snapshotPrice;
+    const fEps = l.normalizedEps * Math.pow(1 + l.cagr5Y, g.years);
+    const sticker = (fEps * l.fairPe) / Math.pow(1 + g.marr, g.years);
+    const mos = sticker * g.mosDiscount;
+    const ai70 = sticker * g.aiDiscount;
+
+    if (l.isRedFlag) {
+      alerts.p4.push({ symbol: l.symbol, name: l.name, price: price, msg: '4M 紅旗強制觀望（禁止買進）' });
+    } else if (price <= mos) {
+      alerts.p1.push({ symbol: l.symbol, name: l.name, price: price, msg: '達 5 折 MOS (' + mos.toFixed(2) + ')' });
+    } else if (price <= ai70) {
+      alerts.p1.push({ symbol: l.symbol, name: l.name, price: price, msg: '達 7 折 AI (' + ai70.toFixed(2) + ')' });
+    }
+  });
+
+  return alerts;
+}
+
+function checkIntradayAlerts() {
+  const now = new Date();
+  const hhmm = Number(Utilities.formatDate(now, 'Asia/Taipei', 'HHmm'));
+  const day = Number(Utilities.formatDate(now, 'Asia/Taipei', 'u')); // 1=Mon..7=Sun
+
+  const isTwHours = day >= 1 && day <= 5 && hhmm >= 900 && hhmm <= 1335;
+  const isUsHours = ((day >= 1 && day <= 5 && hhmm >= 2130) || (day >= 2 && day <= 6 && hhmm <= 500));
+  if (!isTwHours && !isUsHours) return;
+
+  const snapshot = buildSnapshot_();
+  const cfg = getConfig_();
+  const syms = [];
+  snapshot.rightAlerts.forEach((a) => {
+    if ((isTwHours && a.market === 'TW') || (isUsHours && a.market === 'US')) syms.push(a.symbol);
+  });
+  snapshot.leftRule1.forEach((l) => {
+    if (((isTwHours && l.market === 'TW') || (isUsHours && l.market === 'US')) && syms.indexOf(l.symbol) < 0) {
+      syms.push(l.symbol);
+    }
+  });
+
+  const quotes = fetchQuotesServerSide_(syms);
+  const res = evaluateSignalsServerSide_(snapshot, quotes);
+
+  const props = PropertiesService.getScriptProperties();
+  const todayKey = 'ALERT_SENT_' + Utilities.formatDate(now, 'Asia/Taipei', 'yyyy-MM-dd');
+  const sent = JSON.parse(props.getProperty(todayKey) || '{}');
+
+  const lines = [];
+  const pushItems = function (bucket, arr, icon) {
+    arr.forEach(function (item) {
+      const k = bucket + ':' + item.symbol;
+      if (sent[k]) return;
+      sent[k] = true;
+      lines.push(
+        icon +
+          ' <a href="' +
+          cfg.warRoomUrl +
+          '?symbol=' +
+          encodeURIComponent(item.symbol) +
+          '"><b>' +
+          item.symbol +
+          ' ' +
+          item.name +
+          '</b></a> 現價 ' +
+          item.price.toFixed(2) +
+          '｜' +
+          item.msg
+      );
+    });
+  };
+
+  pushItems('P0', res.p0, '🚨');
+  pushItems('P1', res.p1, '🎯');
+  pushItems('P2', res.p2, '🚀');
+
+  if (lines.length > 0) {
+    sendTelegramMessage_('<b>⚡ 雙軌戰情室｜盤中即時觸價急件</b>\n\n' + lines.join('\n'));
+    props.setProperty(todayKey, JSON.stringify(sent));
+  }
+}
+
+function sendDailyBriefing_(label) {
+  const snapshot = buildSnapshot_();
+  const cfg = getConfig_();
+  const regime = snapshot.marketRegimeHistory[0];
+  const allSyms = snapshot.rightAlerts.map((a) => a.symbol).concat(snapshot.leftRule1.map((l) => l.symbol));
+  const quotes = fetchQuotesServerSide_(allSyms.filter((v, i, a) => a.indexOf(v) === i));
+  const res = evaluateSignalsServerSide_(snapshot, quotes);
+
+  const fmt = (arr, icon) =>
+    arr.length === 0
+      ? '  （無）'
+      : arr
+          .map(
+            (x) =>
+              '  ' +
+              icon +
+              ' <a href="' +
+              cfg.warRoomUrl +
+              '?symbol=' +
+              encodeURIComponent(x.symbol) +
+              '"><b>' +
+              x.symbol +
+              '</b></a> (' +
+              x.price.toFixed(2) +
+              ')｜' +
+              x.msg
+          )
+          .join('\n');
+
+  const text =
+    '<b>📊 雙軌戰情室｜' +
+    label +
+    '</b>\n' +
+    '大盤：' +
+    regime.lightLabel +
+    '（建議上限 ' +
+    regime.exposureCapMin +
+    '%-' +
+    regime.exposureCapMax +
+    '%）\n' +
+    '融資維持率：' +
+    regime.twMarginRatioPct +
+    '%\n\n' +
+    '<b>🚨 P0 停損警戒</b>\n' +
+    fmt(res.p0, '•') +
+    '\n\n<b>🎯 P1 左側甜蜜買點</b>\n' +
+    fmt(res.p1, '•') +
+    '\n\n<b>🚀 P2 右側突破射程</b>\n' +
+    fmt(res.p2, '•') +
+    '\n\n<b>🛑 P4 紀律攔截（禁止買進）</b>\n' +
+    fmt(res.p4, '•');
+
+  sendTelegramMessage_(text);
+}
+
+function sendDailyBriefingTW() {
+  sendDailyBriefing_('台股收盤戰報');
+}
+
+function sendDailyBriefingUS() {
+  sendDailyBriefing_('美股收盤戰報');
+}
+
+function setupTriggers() {
+  ScriptApp.getProjectTriggers().forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('checkIntradayAlerts').timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger('sendDailyBriefingTW').timeBased().atHour(14).everyDays(1).inTimezone('Asia/Taipei').create();
+  ScriptApp.newTrigger('sendDailyBriefingUS').timeBased().atHour(6).everyDays(1).inTimezone('Asia/Taipei').create();
+}
