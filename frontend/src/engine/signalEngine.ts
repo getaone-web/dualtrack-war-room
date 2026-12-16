@@ -212,6 +212,10 @@ export function evaluateAllSignals(
     const hasRight = Boolean(rightAlert || rightPool || vcp4w);
     const hasLeft = Boolean(leftRule1);
     const isDualTrack = hasRight && hasLeft;
+    const trackType: 'A' | 'B' | undefined = rightAlert
+      ? rightAlert.trackType ??
+        (isDualTrack || /Track\s*A|4M|護城河/i.test(rightAlert.notes) ? 'A' : 'B')
+      : undefined;
 
     const effectiveStop =
       holding?.rightStopOverride ?? rightAlert?.stopLossPrice ?? undefined;
@@ -410,6 +414,7 @@ export function evaluateAllSignals(
       extendedPrice: quote?.extendedPrice,
       extendedChangePct: quote?.extendedChangePct,
       isDualTrack,
+      trackType,
       rightPool,
       rightAlert,
       vcp4w,
@@ -433,4 +438,34 @@ export function evaluateAllSignals(
   }
 
   return results.sort((a, b) => b.priorityScore - a.priorityScore);
+}
+
+export interface SectorConcentrationItem {
+  sector: string;
+  count: number;
+  symbols: string[];
+  exceedsCap: boolean;
+}
+
+/**
+ * Checks whether any single sub-sector exceeds the 2-stock concentration cap.
+ */
+export function computeSectorConcentration(
+  alerts: RightSideAlertItem[]
+): SectorConcentrationItem[] {
+  const map = new Map<string, string[]>();
+  for (const a of alerts) {
+    const rawSector = (a.sector ?? '未分類').split('/')[0].trim();
+    const list = map.get(rawSector) ?? [];
+    list.push(a.symbol);
+    map.set(rawSector, list);
+  }
+  return [...map.entries()]
+    .map(([sector, symbols]) => ({
+      sector,
+      count: symbols.length,
+      symbols,
+      exceedsCap: symbols.length > 2,
+    }))
+    .sort((a, b) => b.count - a.count);
 }

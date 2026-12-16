@@ -68,6 +68,11 @@ export interface RightSideAlertItem {
   warningReason?: string;
   notes: string;
   googleFinanceUrl?: string;
+  vcpFeatures?: string;
+  maTrendText?: string;
+  eventNote?: string;
+  bollingerNote?: string;
+  trackType?: 'A' | 'B';
 }
 
 export interface VcpFourWeekEntry {
@@ -190,6 +195,7 @@ export interface UnifiedStockSignal {
   extendedPrice?: number;
   extendedChangePct?: number;
   isDualTrack: boolean;
+  trackType?: 'A' | 'B';
   rightPool?: RightSidePoolItem;
   rightAlert?: RightSideAlertItem;
   vcp4w?: VcpFourWeekEntry;
@@ -244,4 +250,66 @@ export interface CandlePoint {
   low: number;
   close: number;
   volume?: number;
+}
+
+export interface BollingerPoint {
+  time: string;
+  mid: number;
+  upper: number;
+  lower: number;
+  width: number;
+}
+
+export interface EmaPoint {
+  time: string;
+  value: number;
+}
+
+export interface VcpTechnicalAnalysis {
+  latestClose: number;
+  sma50: number | null;
+  sma200: number | null;
+  ema5: number | null;
+  ema10: number | null;
+  ema20: number | null;
+  rsi14: number | null;
+  bbSeries: BollingerPoint[];
+  ema10Series: EmaPoint[];
+  ema20Series: EmaPoint[];
+  bbWidthPct: number | null;
+  bbWidthMinPct: number | null;
+  isSqueeze: boolean;
+  wasSqzWithin5: boolean;
+  bbExpUp: boolean;
+  trendOK: boolean;
+  pivotHigh20: number | null;
+  vcpLastLow10: number | null;
+  volRatio: number | null;
+  volSurge: boolean;
+  closePos: number | null;
+  strongClose: boolean;
+  breakoutSig: boolean;
+  squatSig: boolean;
+  fail3Day: boolean;
+  adrPct20: number | null;
+  fib1272: number | null;
+  fib1618: number | null;
+  fib2618: number | null;
+  retrace382: number | null;
+  retrace618: number | null;
+  distToMa50Pct: number | null;
+  belowMa200: boolean;
+  reclaimedShortEma: boolean;
+  vdu: boolean;
+  leftRadarStage: 'TRANCHE_1_READY' | 'WATCHLIST_FALLING' | 'NEUTRAL';
+}
+
+export interface PositionSizeResult {
+  shares: number;
+  lotsTw: number;
+  riskAmountTwd: number;
+  positionValueTwd: number;
+  positionWeightPct: number;
+  projectedTotalExposurePct: number;
+  exceedsRegimeCap: boolean;
 }

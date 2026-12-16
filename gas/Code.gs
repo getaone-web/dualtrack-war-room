@@ -119,6 +119,14 @@ function parseDualPair_(raw) {
   };
 }
 
+function findCol_(headers, regex, fallbackIdx) {
+  if (!headers) return fallbackIdx;
+  for (let i = 0; i < headers.length; i++) {
+    if (regex.test(String(headers[i] || ''))) return i;
+  }
+  return fallbackIdx;
+}
+
 function formatDateIso_(val) {
   if (val instanceof Date) {
     return Utilities.formatDate(val, 'Asia/Taipei', 'yyyy-MM-dd');
@@ -158,50 +166,83 @@ function buildSnapshot_() {
     });
   }
 
-  // 2. VCP Weekly Room (enriched) + Alerts merge
+  // 2. VCP Weekly Room (enriched, header-aware) + Alerts merge
   const vcpRoomRows = ssVcp.getSheetByName('本週精選戰情室').getDataRange().getValues();
+  const vcpHdr = vcpRoomRows[0] || [];
+  const vSymCol = findCol_(vcpHdr, /代碼|代號/, 4);
+  const vMktCol = findCol_(vcpHdr, /市場/, 1);
+  const vTierCol = findCol_(vcpHdr, /分層/, 2);
+  const vSecCol = findCol_(vcpHdr, /產業|族群/, 3);
+  const vNameCol = findCol_(vcpHdr, /名稱/, 5);
+  const vMaCol = findCol_(vcpHdr, /均線/, 7);
+  const vVcpCol = findCol_(vcpHdr, /VCP|布林|量能/, 8);
+  const vRsCol = findCol_(vcpHdr, /相對強度|\bRS\b/, 9);
+  const vEvtCol = findCol_(vcpHdr, /事件|避雷/, 12);
+  const vNoteCol = findCol_(vcpHdr, /備註|週數/, 13);
+
   const vcpMap = {};
   for (let i = 1; i < vcpRoomRows.length; i++) {
     const r = vcpRoomRows[i];
-    if (!r[4]) continue;
-    const sym = normalizeSymbol_(r[4], r[1]);
+    if (!r[vSymCol]) continue;
+    const sym = normalizeSymbol_(r[vSymCol], r[vMktCol]);
     vcpMap[sym] = r;
   }
 
   const alertRows = ssRight.getSheetByName('Alerts').getDataRange().getValues();
+  const aHdr = alertRows[2] || [];
+  const aSymCol = findCol_(aHdr, /代碼|名稱/, 0);
+  const aPriceCol = findCol_(aHdr, /股價|現價/, 1);
+  const aPatCol = findCol_(aHdr, /型態|收斂|布林/, 2);
+  const aPivotCol = findCol_(aHdr, /進場|Pivot/, 3);
+  const aChaseCol = findCol_(aHdr, /追價|上限|\+5%/, 4);
+  const aStopCol = findCol_(aHdr, /停損/, 5);
+  const aEmaCol = findCol_(aHdr, /停利|20\s*EMA|10\s*週/, 6);
+  const aNoteCol = findCol_(aHdr, /備註|量能|催化/, 7);
+
   const rightAlerts = [];
   for (let i = 3; i < alertRows.length; i++) {
     const r = alertRows[i];
-    if (!r[0]) continue;
-    const sym = normalizeSymbol_(r[0]);
+    if (!r[aSymCol]) continue;
+    const sym = normalizeSymbol_(r[aSymCol]);
     const isTw = sym.endsWith('.TW') || sym.endsWith('.TWO');
-    const nameMatch = String(r[0]).match(/\(([^)]+)\)/);
-    const pivots = parseDualPair_(r[3]);
+    const nameMatch = String(r[aSymCol]).match(/\(([^)]+)\)/);
+    const pivots = parseDualPair_(r[aPivotCol]);
     const pivot = pivots.primary || 0;
-    const maxChase = parseNumber_(r[4]) || pivot * 1.05;
-    const stopLoss = parseNumber_(r[5]) || 0;
-    const ema20 = parseNumber_(r[6]) || 0;
-    const note = String(r[7] || '');
-    const hasWarn = /⚠️|爆量震盪警示|嚴禁追高/.test(note);
+    const maxChase = parseNumber_(r[aChaseCol]) || pivot * 1.05;
+    const stopLoss = parseNumber_(r[aStopCol]) || 0;
+    const ema20 = parseNumber_(r[aEmaCol]) || 0;
+    const note = String(r[aNoteCol] || '');
     const extra = vcpMap[sym];
+    const extraNote = extra ? String(extra[vNoteCol] || '') : '';
+    const combinedNote = note + ' ' + extraNote;
+    const hasWarn = /⚠️|爆量震盪警示|嚴禁追高|觸及停損退回觀察/.test(combinedNote);
+    const trackMatch = combinedNote.match(/Track\s*([AB])/i);
 
     rightAlerts.push({
       symbol: sym,
       market: isTw ? 'TW' : 'US',
-      name: (extra && String(extra[5])) || (nameMatch ? nameMatch[1] : sym),
-      tier: extra ? String(extra[2]) : undefined,
-      sector: extra ? String(extra[3]) : undefined,
-      snapshotPrice: parseNumber_(r[1]) || 0,
-      pattern: String(r[2] || ''),
+      name: (extra && String(extra[vNameCol])) || (nameMatch ? nameMatch[1] : sym),
+      tier: extra ? String(extra[vTierCol]) : undefined,
+      sector: extra ? String(extra[vSecCol]) : undefined,
+      snapshotPrice: parseNumber_(r[aPriceCol]) || 0,
+      pattern: String(r[aPatCol] || ''),
       pivotPrice: pivot,
       secondaryPivotPrice: pivots.secondary || undefined,
       maxChasePrice: maxChase,
       stopLossPrice: stopLoss,
       trailingEma20: ema20,
-      rsSummary: extra ? String(extra[9]) : undefined,
-      earningsCleared: !/財報風險|財報避雷/.test(note),
+      rsSummary: extra ? String(extra[vRsCol]) : undefined,
+      vcpFeatures: extra ? String(extra[vVcpCol] || '') : undefined,
+      maTrendText: extra ? String(extra[vMaCol] || '') : undefined,
+      eventNote: extra ? String(extra[vEvtCol] || '') : undefined,
+      trackType: trackMatch ? trackMatch[1].toUpperCase() : undefined,
+      earningsCleared: !/財報風險|財報避雷/.test(combinedNote),
       hasWarning: hasWarn,
-      warningReason: hasWarn ? '爆量震盪警示，待量縮沉澱，嚴禁追高' : undefined,
+      warningReason: /觸及停損/.test(combinedNote)
+        ? '🔴 已觸及停損退回觀察'
+        : hasWarn
+        ? '爆量震盪警示，待量縮沉澱，嚴禁追高'
+        : undefined,
       notes: note,
     });
   }
@@ -259,6 +300,7 @@ function buildSnapshot_() {
       weeklyStrategyNote: String(r[10] || ''),
     });
   }
+  marketRegimeHistory.sort((a, b) => b.date.localeCompare(a.date));
 
   // 5. Left Rule #1 & 4M
   const leftSheet = ssLeft.getSheetByName('Rule1_4M獵殺清單');

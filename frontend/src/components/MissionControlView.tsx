@@ -51,6 +51,8 @@ export function MissionControlView({
     Math.min(96, ((regime.twMarginRatioPct - 120) / (200 - 120)) * 100)
   );
   const margin140Pos = ((140 - 120) / (200 - 120)) * 100; // 25%
+  const margin145Pos = ((145 - 120) / (200 - 120)) * 100; // 31.25%
+  const margin165Pos = ((165 - 120) / (200 - 120)) * 100; // 56.25%
 
   const exposureBarPct = Math.min(100, exposure.totalExposurePct);
   const capMaxPos = Math.min(100, exposure.regimeCapMax);
@@ -108,7 +110,7 @@ export function MissionControlView({
           <div className="bento-subtle p-3.5 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="font-semibold text-[var(--ink-secondary)]">
-                台股上市估算融資維持率（140% 斷頭警戒線）
+                台股上市估算融資維持率（140% 斷頭｜145% 掃描｜165% 過熱）
               </span>
               <span className="font-bold text-sm text-[var(--ink-primary)] tabular-nums">
                 {regime.twMarginRatioPct.toFixed(2)}%
@@ -120,9 +122,23 @@ export function MissionControlView({
                 style={{ width: `${margin140Pos}%` }}
               />
               <div
+                className="absolute top-0 bottom-0 bg-[var(--warn)]/20"
+                style={{ left: `${margin140Pos}%`, width: `${margin145Pos - margin140Pos}%` }}
+              />
+              <div
                 className="absolute top-0 bottom-0 w-0.5 bg-[var(--danger)]"
                 style={{ left: `${margin140Pos}%` }}
-                title="140% 強制追繳警戒區"
+                title="140% 強制斷頭警戒線"
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-[var(--warn)]"
+                style={{ left: `${margin145Pos}%` }}
+                title="145% 左側超賣掃描啟動線"
+              />
+              <div
+                className="absolute top-0 bottom-0 w-0.5 bg-[var(--accent)]/60"
+                style={{ left: `${margin165Pos}%` }}
+                title="165% 槓桿過熱警戒線"
               />
               <div
                 className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 h-4 w-4 rounded-full border-2 border-white bg-[var(--accent)] shadow-sm"

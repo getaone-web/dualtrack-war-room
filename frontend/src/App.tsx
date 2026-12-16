@@ -216,6 +216,7 @@ export function App() {
 
       <StockDetailDrawer
         signal={selectedSignal}
+        exposure={exposure}
         theme={theme}
         colorConvention={colorConvention}
         gasUrl={gasUrl}

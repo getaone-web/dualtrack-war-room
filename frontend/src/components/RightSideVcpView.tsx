@@ -1,5 +1,6 @@
 import { CheckCircle, MagnifyingGlass, Warning } from '@phosphor-icons/react';
 import { useMemo, useState } from 'react';
+import { computeSectorConcentration } from '../engine/signalEngine';
 import type {
   ColorConvention,
   MarketRegime,
@@ -44,6 +45,12 @@ export function RightSideVcpView({
       }),
     [signals, marketFilter]
   );
+
+  const sectorConcentration = useMemo(
+    () => computeSectorConcentration(qualifiedSignals.map((s) => s.rightAlert!)),
+    [qualifiedSignals]
+  );
+  const overConcentrated = sectorConcentration.filter((c) => c.exceedsCap);
 
   const filteredFourWeek = useMemo(
     () =>
@@ -138,7 +145,24 @@ export function RightSideVcpView({
 
       {/* SubView 1: 10 Qualified VCP Breakout Alerts */}
       {subView === 'alerts' && (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <div className="space-y-4">
+          {/* Sub-sector concentration cap check (<= 2 per sector) */}
+          <div className="bento-subtle px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-semibold text-[var(--ink-secondary)]">
+              細分族群集中度檢查（單一細分族群上限 2 檔）：
+            </span>
+            {overConcentrated.length > 0 ? (
+              <span className="font-bold text-[var(--warn)]">
+                ⚠️ {overConcentrated.map((c) => `${c.sector} (${c.count}檔)`).join('、')} 超過 2 檔上限
+              </span>
+            ) : (
+              <span className="font-bold text-[var(--success)]">
+                ✅ 全部族群皆符合 ≤ 2 檔分散紀律
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {qualifiedSignals.map((s) => {
             const alert = s.rightAlert!;
             return (
@@ -159,6 +183,11 @@ export function RightSideVcpView({
                       {alert.weeksSelected && (
                         <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--accent)] tabular-nums">
                           連 {alert.weeksSelected} 週
+                        </span>
+                      )}
+                      {s.trackType && (
+                        <span className="rounded bg-[var(--bg-subtle)] border border-[var(--border)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
+                          Track {s.trackType}
                         </span>
                       )}
                     </div>
@@ -247,6 +276,7 @@ export function RightSideVcpView({
               </article>
             );
           })}
+          </div>
         </div>
       )}
 
