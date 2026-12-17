@@ -5,6 +5,74 @@ import type {
   UnifiedStockSignal,
 } from '../types/warRoom';
 
+export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export const GEMINI_MODEL_OPTIONS: Array<{
+  id: string;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'gemini-4-hydrogen',
+    label: 'Gemini 4 Hydrogen（預設推薦）',
+    description: '兼顧速度與推論品質；若遇限流或 404 自動備援切換 Flash-Lite',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite（極速高免費額度）',
+    description: '最高免費額度與超低延遲，適合日常快速戰報摘要',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon（深度策略推論）',
+    description: '高階綜合推論，適合複雜雙軌衝突與 4M 護城河拆解',
+  },
+];
+
+export function normalizeGeminiModel(model?: string): string {
+  const m = (model ?? '').trim();
+  if (!m || m === 'gemini-2.5-flash' || m === 'models/gemini-2.5-flash') {
+    return DEFAULT_GEMINI_MODEL;
+  }
+  return m.replace(/^models\//, '');
+}
+
+export async function fetchAvailableGeminiModels(
+  apiKey: string
+): Promise<Array<{ id: string; displayName: string }>> {
+  const key = apiKey.trim();
+  if (!key) throw new Error('請先輸入 Gemini API Key');
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
+    key
+  )}`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`無法取得模型列表 (HTTP ${resp.status})`);
+  }
+  const json = (await resp.json()) as {
+    models?: Array<{
+      name?: string;
+      displayName?: string;
+      supportedGenerationMethods?: string[];
+    }>;
+  };
+
+  return (json.models ?? [])
+    .filter(
+      (m) =>
+        m.name &&
+        m.name.includes('gemini') &&
+        (m.supportedGenerationMethods ?? []).includes('generateContent')
+    )
+    .map((m) => ({
+      id: m.name!.replace(/^models\//, ''),
+      displayName: m.displayName || m.name!.replace(/^models\//, ''),
+    }))
+    .sort((a, b) => b.id.localeCompare(a.id));
+}
+
 export function buildWeeklyGeminiPrompt(
   regime: MarketRegime,
   signals: UnifiedStockSignal[],
@@ -58,7 +126,7 @@ export async function generateGeminiBriefing(
   regime: MarketRegime,
   signals: UnifiedStockSignal[],
   exposure: PortfolioExposureSummary
-): Promise<string> {
+): Promise<{ text: string; usedModel: string; fellBack: boolean }> {
   const ai = new GoogleGenAI({ apiKey: apiKey.trim() });
   const prompt = `你是一位嚴格執行「右側 VCP 突破 + 左側 Rule #1 & 4M 價值投資」的機構級投資策略幕僚。請用繁體中文、精簡條列式（300 字內），根據以下即時戰情給出今日最重要的 3 個紀律行動建議（若 NVDA 仍在 P4 紅旗攔截區，請明確提醒不可因便宜而誤買）：
 
@@ -68,10 +136,36 @@ P1 左側甜蜜：${signals.filter((s) => s.bucket === 'P1_LEFT_BUY').map((s) =>
 P2 右側突破：${signals.filter((s) => s.bucket === 'P2_RIGHT_BREAKOUT').map((s) => `${s.symbol}(${s.livePrice})`).join(', ') || '無'}
 P4 紀律攔截：${signals.filter((s) => s.bucket === 'P4_BLOCKED').map((s) => `${s.symbol}:${s.headlineAction}`).join('；') || '無'}`;
 
-  const response = await ai.models.generateContent({
-    model: model || 'gemini-2.5-flash',
-    contents: prompt,
-  });
+  const primaryModel = normalizeGeminiModel(model);
 
-  return response.text ?? '（無法取得 AI 回覆）';
+  try {
+    const response = await ai.models.generateContent({
+      model: primaryModel,
+      contents: prompt,
+    });
+    return {
+      text: response.text ?? '（無法取得 AI 回覆）',
+      usedModel: primaryModel,
+      fellBack: false,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    const shouldFallback =
+      primaryModel !== FALLBACK_GEMINI_MODEL &&
+      /(429|404|NOT_FOUND|RESOURCE_EXHAUSTED|no longer available|quota)/i.test(msg);
+
+    if (!shouldFallback) {
+      throw err;
+    }
+
+    const fallbackResp = await ai.models.generateContent({
+      model: FALLBACK_GEMINI_MODEL,
+      contents: prompt,
+    });
+    return {
+      text: fallbackResp.text ?? '（無法取得 AI 回覆）',
+      usedModel: FALLBACK_GEMINI_MODEL,
+      fellBack: true,
+    };
+  }
 }

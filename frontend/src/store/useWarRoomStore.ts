@@ -1,6 +1,17 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
 import { INITIAL_SNAPSHOT } from '../data/initialSnapshot';
+import { DEFAULT_GEMINI_MODEL, normalizeGeminiModel } from '../services/geminiService';
+import {
+  decodeConfigBundle,
+  encodeConfigBundle,
+  loadPrefsAsyncFallback,
+  loadPrefsSync,
+  requestPersistentStorage,
+  savePrefsDurable,
+  saveSnapshotCache,
+  type PersistedPrefs,
+  type StorageHealth,
+} from '../services/persistentStorage';
 import type {
   ColorConvention,
   HoldingRecord,
@@ -40,6 +51,8 @@ interface WarRoomState {
   geminiApiKey: string;
   geminiModel: string;
 
+  storageHealth: StorageHealth;
+
   setActiveTab: (tab: TabKey) => void;
   setSelectedSymbol: (symbol: string | null) => void;
   setTheme: (theme: ThemeMode) => void;
@@ -61,7 +74,11 @@ interface WarRoomState {
   setCapitalConfig: (totalCapitalTwd: number, usdTwdRate: number) => void;
   upsertHolding: (holding: HoldingRecord) => void;
   removeHolding: (symbol: string) => void;
-  replaceHoldings: (holdings: HoldingRecord[], totalCapitalTwd?: number, usdTwdRate?: number) => void;
+  replaceHoldings: (
+    holdings: HoldingRecord[],
+    totalCapitalTwd?: number,
+    usdTwdRate?: number
+  ) => void;
 
   setSyncConfig: (patch: {
     gasUrl?: string;
@@ -71,6 +88,11 @@ interface WarRoomState {
     geminiApiKey?: string;
     geminiModel?: string;
   }) => void;
+
+  hydrateFromDurableStorage: () => Promise<void>;
+  flushDurablePrefs: () => Promise<StorageHealth>;
+  exportConfigCode: () => string;
+  importConfigCode: (code: string) => Promise<void>;
 }
 
 function getInitialDeepLinkSymbol(): string | null {
@@ -80,125 +102,266 @@ function getInitialDeepLinkSymbol(): string | null {
   return sym || null;
 }
 
-export const useWarRoomStore = create<WarRoomState>()(
-  persist(
-    (set) => ({
-      activeTab: 'mission',
-      selectedSymbol: getInitialDeepLinkSymbol(),
-      theme: 'light',
-      colorConvention: 'market',
+function extractPersistedPrefs(state: WarRoomState): PersistedPrefs {
+  return {
+    theme: state.theme,
+    colorConvention: state.colorConvention,
+    rule1GlobalsOverride: state.rule1GlobalsOverride,
+    rule1StockOverrides: state.rule1StockOverrides,
+    totalCapitalTwd: state.totalCapitalTwd,
+    usdTwdRate: state.usdTwdRate,
+    holdings: state.holdings,
+    gasUrl: state.gasUrl,
+    gasToken: state.gasToken,
+    workerUrl: state.workerUrl,
+    browserNotifyEnabled: state.browserNotifyEnabled,
+    geminiApiKey: state.geminiApiKey,
+    geminiModel: normalizeGeminiModel(state.geminiModel),
+    updatedAt: Date.now(),
+  };
+}
 
-      snapshot: INITIAL_SNAPSHOT,
-      quotes: {},
-      quotesUpdatedAt: null,
-      isFetchingQuotes: false,
+const syncBoot = loadPrefsSync();
+const bootPrefs = syncBoot.prefs ?? {};
+const bootSnapshot = syncBoot.snapshot ?? INITIAL_SNAPSHOT;
 
-      rule1GlobalsOverride: { ...INITIAL_SNAPSHOT.rule1Globals },
-      rule1StockOverrides: {},
+export const useWarRoomStore = create<WarRoomState>()((set, get) => {
+  const persistCurrent = () => {
+    const prefs = extractPersistedPrefs(get());
+    void savePrefsDurable(prefs).then((res) => {
+      set((s) => ({
+        storageHealth: {
+          ...s.storageHealth,
+          localStorageOk: res.localStorageOk,
+          idbOk: res.idbOk,
+          cacheOk: res.cacheOk,
+        },
+      }));
+    });
+  };
 
-      totalCapitalTwd: 3_000_000,
-      usdTwdRate: 32.5,
-      holdings: [],
+  return {
+    activeTab: 'mission',
+    selectedSymbol: getInitialDeepLinkSymbol(),
+    theme: bootPrefs.theme ?? 'light',
+    colorConvention: bootPrefs.colorConvention ?? 'market',
 
-      gasUrl: '',
-      gasToken: '',
-      workerUrl: '',
-      browserNotifyEnabled: false,
-      geminiApiKey: '',
-      geminiModel: 'gemini-2.5-flash',
+    snapshot: bootSnapshot,
+    quotes: {},
+    quotesUpdatedAt: null,
+    isFetchingQuotes: false,
 
-      setActiveTab: (activeTab) => set({ activeTab }),
-      setSelectedSymbol: (selectedSymbol) => set({ selectedSymbol }),
-      setTheme: (theme) => set({ theme }),
-      setColorConvention: (colorConvention) => set({ colorConvention }),
+    rule1GlobalsOverride: bootPrefs.rule1GlobalsOverride ?? { ...bootSnapshot.rule1Globals },
+    rule1StockOverrides: bootPrefs.rule1StockOverrides ?? {},
 
-      setSnapshot: (snapshot) =>
+    totalCapitalTwd: bootPrefs.totalCapitalTwd ?? 3_000_000,
+    usdTwdRate: bootPrefs.usdTwdRate ?? 32.5,
+    holdings: bootPrefs.holdings ?? [],
+
+    gasUrl: bootPrefs.gasUrl ?? '',
+    gasToken: bootPrefs.gasToken ?? '',
+    workerUrl: bootPrefs.workerUrl ?? '',
+    browserNotifyEnabled: bootPrefs.browserNotifyEnabled ?? false,
+    geminiApiKey: bootPrefs.geminiApiKey ?? '',
+    geminiModel: normalizeGeminiModel(bootPrefs.geminiModel ?? DEFAULT_GEMINI_MODEL),
+
+    storageHealth: {
+      localStorageOk: syncBoot.localStorageOk,
+      idbOk: false,
+      cacheOk: false,
+      restoredFromBackup: false,
+    },
+
+    setActiveTab: (activeTab) => set({ activeTab }),
+    setSelectedSymbol: (selectedSymbol) => set({ selectedSymbol }),
+    setTheme: (theme) => {
+      set({ theme });
+      persistCurrent();
+    },
+    setColorConvention: (colorConvention) => {
+      set({ colorConvention });
+      persistCurrent();
+    },
+
+    setSnapshot: (snapshot) => {
+      set({
+        snapshot,
+        rule1GlobalsOverride: { ...snapshot.rule1Globals },
+      });
+      saveSnapshotCache(snapshot);
+      persistCurrent();
+    },
+    resetSnapshotToBuiltin: () => {
+      set({
+        snapshot: INITIAL_SNAPSHOT,
+        rule1GlobalsOverride: { ...INITIAL_SNAPSHOT.rule1Globals },
+        rule1StockOverrides: {},
+      });
+      saveSnapshotCache(INITIAL_SNAPSHOT);
+      persistCurrent();
+    },
+    setQuotes: (quotes) =>
+      set((state) => ({
+        quotes: { ...state.quotes, ...quotes },
+        quotesUpdatedAt: new Date().toISOString(),
+      })),
+    setIsFetchingQuotes: (isFetchingQuotes) => set({ isFetchingQuotes }),
+
+    setRule1Globals: (patch) => {
+      set((state) => ({
+        rule1GlobalsOverride: { ...state.rule1GlobalsOverride, ...patch },
+      }));
+      persistCurrent();
+    },
+    resetRule1Globals: () => {
+      set((state) => ({
+        rule1GlobalsOverride: { ...state.snapshot.rule1Globals },
+        rule1StockOverrides: {},
+      }));
+      persistCurrent();
+    },
+    setRule1StockOverride: (symbol, patch) => {
+      set((state) => ({
+        rule1StockOverrides: {
+          ...state.rule1StockOverrides,
+          [symbol]: { ...state.rule1StockOverrides[symbol], ...patch },
+        },
+      }));
+      persistCurrent();
+    },
+    clearRule1StockOverride: (symbol) => {
+      set((state) => {
+        const next = { ...state.rule1StockOverrides };
+        delete next[symbol];
+        return { rule1StockOverrides: next };
+      });
+      persistCurrent();
+    },
+
+    setCapitalConfig: (totalCapitalTwd, usdTwdRate) => {
+      set({ totalCapitalTwd, usdTwdRate });
+      persistCurrent();
+    },
+
+    upsertHolding: (holding) => {
+      set((state) => {
+        const idx = state.holdings.findIndex((h) => h.symbol === holding.symbol);
+        if (idx >= 0) {
+          const next = [...state.holdings];
+          next[idx] = holding;
+          return { holdings: next };
+        }
+        return { holdings: [...state.holdings, holding] };
+      });
+      persistCurrent();
+    },
+
+    removeHolding: (symbol) => {
+      set((state) => ({
+        holdings: state.holdings.filter((h) => h.symbol !== symbol),
+      }));
+      persistCurrent();
+    },
+
+    replaceHoldings: (holdings, totalCapitalTwd, usdTwdRate) => {
+      set((state) => ({
+        holdings,
+        totalCapitalTwd: totalCapitalTwd ?? state.totalCapitalTwd,
+        usdTwdRate: usdTwdRate ?? state.usdTwdRate,
+      }));
+      persistCurrent();
+    },
+
+    setSyncConfig: (patch) => {
+      set((state) => ({
+        ...state,
+        ...patch,
+        geminiModel:
+          patch.geminiModel !== undefined
+            ? normalizeGeminiModel(patch.geminiModel)
+            : state.geminiModel,
+      }));
+      persistCurrent();
+    },
+
+    hydrateFromDurableStorage: async () => {
+      await requestPersistentStorage();
+      const { bestBackup, idbOk, cacheOk } = await loadPrefsAsyncFallback();
+      const curr = get();
+      const localHasKeys = Boolean(curr.gasUrl || curr.gasToken || curr.geminiApiKey);
+
+      if (bestBackup && !localHasKeys) {
         set({
-          snapshot,
-          rule1GlobalsOverride: { ...snapshot.rule1Globals },
-        }),
-      resetSnapshotToBuiltin: () =>
-        set({
-          snapshot: INITIAL_SNAPSHOT,
-          rule1GlobalsOverride: { ...INITIAL_SNAPSHOT.rule1Globals },
-          rule1StockOverrides: {},
-        }),
-      setQuotes: (quotes) =>
-        set((state) => ({
-          quotes: { ...state.quotes, ...quotes },
-          quotesUpdatedAt: new Date().toISOString(),
-        })),
-      setIsFetchingQuotes: (isFetchingQuotes) => set({ isFetchingQuotes }),
-
-      setRule1Globals: (patch) =>
-        set((state) => ({
-          rule1GlobalsOverride: { ...state.rule1GlobalsOverride, ...patch },
-        })),
-      resetRule1Globals: () =>
-        set((state) => ({
-          rule1GlobalsOverride: { ...state.snapshot.rule1Globals },
-          rule1StockOverrides: {},
-        })),
-      setRule1StockOverride: (symbol, patch) =>
-        set((state) => ({
-          rule1StockOverrides: {
-            ...state.rule1StockOverrides,
-            [symbol]: { ...state.rule1StockOverrides[symbol], ...patch },
+          theme: bestBackup.theme ?? curr.theme,
+          colorConvention: bestBackup.colorConvention ?? curr.colorConvention,
+          rule1GlobalsOverride: bestBackup.rule1GlobalsOverride ?? curr.rule1GlobalsOverride,
+          rule1StockOverrides: bestBackup.rule1StockOverrides ?? curr.rule1StockOverrides,
+          totalCapitalTwd: bestBackup.totalCapitalTwd ?? curr.totalCapitalTwd,
+          usdTwdRate: bestBackup.usdTwdRate ?? curr.usdTwdRate,
+          holdings: bestBackup.holdings ?? curr.holdings,
+          gasUrl: bestBackup.gasUrl ?? curr.gasUrl,
+          gasToken: bestBackup.gasToken ?? curr.gasToken,
+          workerUrl: bestBackup.workerUrl ?? curr.workerUrl,
+          browserNotifyEnabled: bestBackup.browserNotifyEnabled ?? curr.browserNotifyEnabled,
+          geminiApiKey: bestBackup.geminiApiKey ?? curr.geminiApiKey,
+          geminiModel: normalizeGeminiModel(bestBackup.geminiModel ?? curr.geminiModel),
+          storageHealth: {
+            localStorageOk: curr.storageHealth.localStorageOk,
+            idbOk,
+            cacheOk,
+            restoredFromBackup: true,
           },
-        })),
-      clearRule1StockOverride: (symbol) =>
-        set((state) => {
-          const next = { ...state.rule1StockOverrides };
-          delete next[symbol];
-          return { rule1StockOverrides: next };
-        }),
+        });
+        // Re-mirror recovered keys back into localStorage
+        await savePrefsDurable(extractPersistedPrefs(get()));
+      } else {
+        // Ensure current prefs are mirrored into IDB + CacheStorage
+        const res = await savePrefsDurable(extractPersistedPrefs(curr));
+        set({
+          storageHealth: {
+            localStorageOk: res.localStorageOk,
+            idbOk: res.idbOk || idbOk,
+            cacheOk: res.cacheOk || cacheOk,
+            restoredFromBackup: false,
+          },
+        });
+      }
+    },
 
-      setCapitalConfig: (totalCapitalTwd, usdTwdRate) =>
-        set({ totalCapitalTwd, usdTwdRate }),
+    flushDurablePrefs: async () => {
+      const res = await savePrefsDurable(extractPersistedPrefs(get()));
+      const health: StorageHealth = {
+        localStorageOk: res.localStorageOk,
+        idbOk: res.idbOk,
+        cacheOk: res.cacheOk,
+        restoredFromBackup: get().storageHealth.restoredFromBackup,
+      };
+      set({ storageHealth: health });
+      return health;
+    },
 
-      upsertHolding: (holding) =>
-        set((state) => {
-          const idx = state.holdings.findIndex((h) => h.symbol === holding.symbol);
-          if (idx >= 0) {
-            const next = [...state.holdings];
-            next[idx] = holding;
-            return { holdings: next };
-          }
-          return { holdings: [...state.holdings, holding] };
-        }),
+    exportConfigCode: () => {
+      const s = get();
+      return encodeConfigBundle({
+        v: 1,
+        gasUrl: s.gasUrl,
+        gasToken: s.gasToken,
+        workerUrl: s.workerUrl,
+        geminiApiKey: s.geminiApiKey,
+        geminiModel: s.geminiModel,
+      });
+    },
 
-      removeHolding: (symbol) =>
-        set((state) => ({
-          holdings: state.holdings.filter((h) => h.symbol !== symbol),
-        })),
-
-      replaceHoldings: (holdings, totalCapitalTwd, usdTwdRate) =>
-        set((state) => ({
-          holdings,
-          totalCapitalTwd: totalCapitalTwd ?? state.totalCapitalTwd,
-          usdTwdRate: usdTwdRate ?? state.usdTwdRate,
-        })),
-
-      setSyncConfig: (patch) => set((state) => ({ ...state, ...patch })),
-    }),
-    {
-      name: 'dualtrack_warroom_v1',
-      partialize: (state) => ({
-        theme: state.theme,
-        colorConvention: state.colorConvention,
-        snapshot: state.snapshot,
-        rule1GlobalsOverride: state.rule1GlobalsOverride,
-        rule1StockOverrides: state.rule1StockOverrides,
-        totalCapitalTwd: state.totalCapitalTwd,
-        usdTwdRate: state.usdTwdRate,
-        holdings: state.holdings,
-        gasUrl: state.gasUrl,
-        gasToken: state.gasToken,
-        workerUrl: state.workerUrl,
-        browserNotifyEnabled: state.browserNotifyEnabled,
-        geminiApiKey: state.geminiApiKey,
-        geminiModel: state.geminiModel,
-      }),
-    }
-  )
-);
+    importConfigCode: async (code: string) => {
+      const bundle = decodeConfigBundle(code);
+      set((s) => ({
+        gasUrl: bundle.gasUrl ?? s.gasUrl,
+        gasToken: bundle.gasToken ?? s.gasToken,
+        workerUrl: bundle.workerUrl ?? s.workerUrl,
+        geminiApiKey: bundle.geminiApiKey ?? s.geminiApiKey,
+        geminiModel: normalizeGeminiModel(bundle.geminiModel ?? s.geminiModel),
+      }));
+      await get().flushDurablePrefs();
+    },
+  };
+});

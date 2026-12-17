@@ -1,8 +1,10 @@
 {
+  "id": "/dualtrack-war-room/",
   "name": "雙軌投資戰情室 · DualTrack Desk",
   "short_name": "DualTrack Desk",
   "description": "右側 VCP 突破與左側 Rule #1 & 4M 價值獵殺雙軌投資戰情室",
-  "start_url": "./",
+  "start_url": "/dualtrack-war-room/",
+  "scope": "/dualtrack-war-room/",
   "display": "standalone",
   "background_color": "#F6F5F1",
   "theme_color": "#1E3A5F",

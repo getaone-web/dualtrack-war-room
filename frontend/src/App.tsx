@@ -48,7 +48,26 @@ export function App() {
     upsertHolding,
     removeHolding,
     setSyncConfig,
+    hydrateFromDurableStorage,
+    flushDurablePrefs,
   } = useWarRoomStore();
+
+  // Hydrate from IndexedDB/CacheStorage backup & flush on iOS pagehide/backgrounding
+  useEffect(() => {
+    void hydrateFromDurableStorage();
+    const handleFlush = () => {
+      void flushDurablePrefs();
+    };
+    const handleVis = () => {
+      if (document.visibilityState === 'hidden') handleFlush();
+    };
+    window.addEventListener('pagehide', handleFlush);
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.removeEventListener('pagehide', handleFlush);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
+  }, [hydrateFromDurableStorage, flushDurablePrefs]);
 
   // Sync theme attribute to <html>
   useEffect(() => {
