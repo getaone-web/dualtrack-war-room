@@ -25,6 +25,8 @@ import {
 } from '../services/geminiService';
 import { useWarRoomStore } from '../store/useWarRoomStore';
 import type {
+  BottleneckWatchItem,
+  IndustryEtfRadarItem,
   MarketRegime,
   PortfolioExposureSummary,
   UnifiedStockSignal,
@@ -42,6 +44,8 @@ interface SettingsSyncViewProps {
   regime: MarketRegime;
   signals: UnifiedStockSignal[];
   exposure: PortfolioExposureSummary;
+  bottleneckItems: BottleneckWatchItem[];
+  industryRadar: IndustryEtfRadarItem[];
   onUpdateConfig: (patch: {
     gasUrl?: string;
     gasToken?: string;
@@ -65,6 +69,8 @@ export function SettingsSyncView({
   regime,
   signals,
   exposure,
+  bottleneckItems,
+  industryRadar,
   onUpdateConfig,
   onApplySnapshot,
   onResetBuiltin,
@@ -91,7 +97,13 @@ export function SettingsSyncView({
   const [detectingModels, setDetectingModels] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
 
-  const weeklyPrompt = buildWeeklyGeminiPrompt(regime, signals, exposure);
+  const weeklyPrompt = buildWeeklyGeminiPrompt(
+    regime,
+    signals,
+    exposure,
+    bottleneckItems,
+    industryRadar
+  );
 
   const allModelOptions = [
     ...GEMINI_MODEL_OPTIONS.map((m) => ({ id: m.id, label: m.label })),
@@ -146,7 +158,9 @@ export function SettingsSyncView({
       const next = await fetchGasSnapshot(gasUrl, gasToken);
       onApplySnapshot(next);
       setStatusMsg(
-        `同步成功！已更新三張試算表資料（${next.rightPool.length} 檔觀察池 / ${next.leftRule1.length} 檔左側）。`
+        `同步成功！已更新四張試算表資料（${next.rightPool.length} 檔右側 / ${next.leftRule1.length} 檔左側 / ${
+          next.bottleneckItems?.length ?? 0
+        } 檔瓶頸雷達）。`
       );
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : '同步失敗');
@@ -230,7 +244,9 @@ export function SettingsSyncView({
         geminiModel,
         regime,
         signals,
-        exposure
+        exposure,
+        bottleneckItems,
+        industryRadar
       );
       setAiBriefing(res.text);
       setAiMeta(
@@ -378,7 +394,7 @@ export function SettingsSyncView({
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
           >
             <CloudArrowDown size={15} weight="bold" aria-hidden="true" />
-            <span>立即同步三張試算表</span>
+            <span>立即同步四張試算表</span>
           </button>
           <button
             type="button"

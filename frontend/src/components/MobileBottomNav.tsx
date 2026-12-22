@@ -1,4 +1,5 @@
 import {
+  Broadcast,
   ChartLineUp,
   Compass,
   Crosshair,
@@ -16,6 +17,7 @@ const ITEMS: Array<{ key: TabKey; label: string; icon: typeof Compass }> = [
   { key: 'mission', label: '總覽', icon: Compass },
   { key: 'right', label: '右側', icon: ChartLineUp },
   { key: 'left', label: '左側', icon: Crosshair },
+  { key: 'bottleneck', label: '瓶頸', icon: Broadcast },
   { key: 'portfolio', label: '持倉', icon: Wallet },
   { key: 'settings', label: '設定', icon: SlidersHorizontal },
 ];
@@ -35,7 +37,7 @@ export function MobileBottomNav({ activeTab, onSelectTab }: MobileBottomNavProps
             type="button"
             onClick={() => onSelectTab(item.key)}
             aria-current={isActive ? 'page' : undefined}
-            className={`flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer ${
+            className={`flex min-h-[52px] flex-1 flex-col items-center justify-center gap-0.5 py-1.5 text-[10px] font-semibold transition-colors cursor-pointer ${
               isActive ? 'text-[var(--accent)]' : 'text-[var(--ink-muted)]'
             }`}
           >

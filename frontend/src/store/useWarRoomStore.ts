@@ -15,6 +15,7 @@ import {
 import type {
   ColorConvention,
   HoldingRecord,
+  IndustryEtfRadarItem,
   LeftSideRule1Item,
   LiveQuote,
   Rule1GlobalParams,
@@ -33,6 +34,9 @@ interface WarRoomState {
   quotes: Record<string, LiveQuote>;
   quotesUpdatedAt: string | null;
   isFetchingQuotes: boolean;
+  industryRadar: IndustryEtfRadarItem[];
+  industryRadarUpdatedAt: string | null;
+  isLoadingIndustryRadar: boolean;
 
   rule1GlobalsOverride: Rule1GlobalParams;
   rule1StockOverrides: Record<
@@ -62,6 +66,8 @@ interface WarRoomState {
   resetSnapshotToBuiltin: () => void;
   setQuotes: (quotes: Record<string, LiveQuote>) => void;
   setIsFetchingQuotes: (loading: boolean) => void;
+  setIndustryRadar: (items: IndustryEtfRadarItem[], updatedAt?: string) => void;
+  setIsLoadingIndustryRadar: (loading: boolean) => void;
 
   setRule1Globals: (patch: Partial<Rule1GlobalParams>) => void;
   resetRule1Globals: () => void;
@@ -121,9 +127,27 @@ function extractPersistedPrefs(state: WarRoomState): PersistedPrefs {
   };
 }
 
+function normalizeSnapshot(snap: WarRoomSnapshot): WarRoomSnapshot {
+  return {
+    ...snap,
+    bottleneckItems:
+      snap.bottleneckItems && snap.bottleneckItems.length > 0
+        ? snap.bottleneckItems
+        : INITIAL_SNAPSHOT.bottleneckItems,
+    bottleneckThemes:
+      snap.bottleneckThemes && snap.bottleneckThemes.length > 0
+        ? snap.bottleneckThemes
+        : INITIAL_SNAPSHOT.bottleneckThemes,
+    bottleneckRules:
+      snap.bottleneckRules && snap.bottleneckRules.length > 0
+        ? snap.bottleneckRules
+        : INITIAL_SNAPSHOT.bottleneckRules,
+  };
+}
+
 const syncBoot = loadPrefsSync();
 const bootPrefs = syncBoot.prefs ?? {};
-const bootSnapshot = syncBoot.snapshot ?? INITIAL_SNAPSHOT;
+const bootSnapshot = normalizeSnapshot(syncBoot.snapshot ?? INITIAL_SNAPSHOT);
 
 export const useWarRoomStore = create<WarRoomState>()((set, get) => {
   const persistCurrent = () => {
@@ -150,6 +174,9 @@ export const useWarRoomStore = create<WarRoomState>()((set, get) => {
     quotes: {},
     quotesUpdatedAt: null,
     isFetchingQuotes: false,
+    industryRadar: [],
+    industryRadarUpdatedAt: null,
+    isLoadingIndustryRadar: false,
 
     rule1GlobalsOverride: bootPrefs.rule1GlobalsOverride ?? { ...bootSnapshot.rule1Globals },
     rule1StockOverrides: bootPrefs.rule1StockOverrides ?? {},
@@ -183,7 +210,8 @@ export const useWarRoomStore = create<WarRoomState>()((set, get) => {
       persistCurrent();
     },
 
-    setSnapshot: (snapshot) => {
+    setSnapshot: (rawSnapshot) => {
+      const snapshot = normalizeSnapshot(rawSnapshot);
       set({
         snapshot,
         rule1GlobalsOverride: { ...snapshot.rule1Globals },
@@ -206,6 +234,12 @@ export const useWarRoomStore = create<WarRoomState>()((set, get) => {
         quotesUpdatedAt: new Date().toISOString(),
       })),
     setIsFetchingQuotes: (isFetchingQuotes) => set({ isFetchingQuotes }),
+    setIndustryRadar: (industryRadar, updatedAt) =>
+      set({
+        industryRadar,
+        industryRadarUpdatedAt: updatedAt ?? new Date().toISOString(),
+      }),
+    setIsLoadingIndustryRadar: (isLoadingIndustryRadar) => set({ isLoadingIndustryRadar }),
 
     setRule1Globals: (patch) => {
       set((state) => ({

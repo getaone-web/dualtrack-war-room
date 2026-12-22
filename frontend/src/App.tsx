@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo } from 'react';
+import { BottleneckRadarView } from './components/BottleneckRadarView';
 import { LeftSideRule1View } from './components/LeftSideRule1View';
 import { MissionControlView } from './components/MissionControlView';
 import { MobileBottomNav } from './components/MobileBottomNav';
@@ -7,10 +8,13 @@ import { RightSideVcpView } from './components/RightSideVcpView';
 import { SettingsSyncView } from './components/SettingsSyncView';
 import { StockDetailDrawer } from './components/StockDetailDrawer';
 import { TopNav } from './components/TopNav';
+import { NON_AI_BENCHMARK_ETFS } from './engine/bottleneckEngine';
 import { evaluateAllSignals, evaluatePortfolioExposure } from './engine/signalEngine';
 import { notifyActionableSignals } from './services/browserNotifyService';
-import { fetchLiveQuotes } from './services/quoteService';
+import { fetchGasIndustryRadar } from './services/gasSyncService';
+import { fetchIndustryRadarClientSide, fetchLiveQuotes } from './services/quoteService';
 import { useWarRoomStore } from './store/useWarRoomStore';
+import type { UnifiedStockSignal } from './types/warRoom';
 
 export function App() {
   const {
@@ -22,6 +26,8 @@ export function App() {
     quotes,
     quotesUpdatedAt,
     isFetchingQuotes,
+    industryRadar,
+    isLoadingIndustryRadar,
     rule1GlobalsOverride,
     rule1StockOverrides,
     totalCapitalTwd,
@@ -41,6 +47,8 @@ export function App() {
     resetSnapshotToBuiltin,
     setQuotes,
     setIsFetchingQuotes,
+    setIndustryRadar,
+    setIsLoadingIndustryRadar,
     setRule1Globals,
     resetRule1Globals,
     setRule1StockOverride,
@@ -108,6 +116,9 @@ export function App() {
         new Set([
           ...snapshot.rightAlerts.map((a) => a.symbol),
           ...snapshot.leftRule1.map((l) => l.symbol),
+          ...(snapshot.bottleneckItems ?? []).map((b) => b.symbol),
+          ...NON_AI_BENCHMARK_ETFS.map((e) => e.symbol),
+          'SPY',
           ...holdings.map((h) => h.symbol),
         ])
       );
@@ -128,10 +139,43 @@ export function App() {
     [snapshot, holdings, gasUrl, gasToken, workerUrl, setIsFetchingQuotes, setQuotes]
   );
 
+  const refreshIndustryRadar = useCallback(
+    async (force = false) => {
+      setIsLoadingIndustryRadar(true);
+      try {
+        if (gasUrl && gasToken) {
+          try {
+            const res = await fetchGasIndustryRadar(gasUrl, gasToken, force);
+            if (res.etfs.length > 0) {
+              setIndustryRadar(res.etfs, res.updatedAt);
+              return;
+            }
+          } catch {
+            // Fall through to client-side radar
+          }
+        }
+        const items = await fetchIndustryRadarClientSide(
+          { gasUrl, gasToken, workerUrl },
+          quotes
+        );
+        setIndustryRadar(items);
+      } finally {
+        setIsLoadingIndustryRadar(false);
+      }
+    },
+    [gasUrl, gasToken, workerUrl, quotes, setIndustryRadar, setIsLoadingIndustryRadar]
+  );
+
   // Initial quote fetch on boot
   useEffect(() => {
     refreshQuotes(false);
   }, [refreshQuotes]);
+
+  // Initial Industry ETF Radar fetch on boot
+  useEffect(() => {
+    void refreshIndustryRadar(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gasUrl, gasToken, workerUrl]);
 
   // Browser notification check when enabled
   useEffect(() => {
@@ -140,10 +184,38 @@ export function App() {
     }
   }, [browserNotifyEnabled, signals]);
 
-  const selectedSignal = useMemo(
-    () => signals.find((s) => s.symbol === selectedSymbol) ?? null,
-    [signals, selectedSymbol]
-  );
+  const selectedSignal = useMemo(() => {
+    if (!selectedSymbol) return null;
+    const found = signals.find((s) => s.symbol === selectedSymbol);
+    if (found) return found;
+    const etfCfg = NON_AI_BENCHMARK_ETFS.find((e) => e.symbol === selectedSymbol);
+    if (etfCfg || selectedSymbol === 'SPY') {
+      const radar = industryRadar.find((r) => r.symbol === selectedSymbol);
+      const q = quotes[selectedSymbol];
+      const synth: UnifiedStockSignal = {
+        symbol: selectedSymbol,
+        market: 'US',
+        name: etfCfg?.name ?? 'SPDR S&P 500 ETF Trust',
+        sector: etfCfg?.trackLabel ?? '美股大盤基準',
+        livePrice: radar?.price || q?.price || 0,
+        quoteSource: q?.source ?? 'snapshot',
+        changePct: radar?.changePct ?? q?.changePct,
+        isDualTrack: false,
+        holdingShares: 0,
+        holdingAvgCost: null,
+        holdingUnrealizedPct: null,
+        bucket: 'P3_WATCH',
+        priorityScore: 100,
+        headlineAction: radar?.statusLabel ?? '產業 ETF 基準追蹤',
+        reasons: radar ? [radar.actionHint, `台股對照：${radar.twMappingHint}`] : [],
+        guardrails: [],
+        redLightCapWarning: false,
+        isHeldAlert: false,
+      };
+      return synth;
+    }
+    return null;
+  }, [signals, selectedSymbol, industryRadar, quotes]);
 
   return (
     <div className="min-h-screen flex flex-col pb-20 lg:pb-8">
@@ -165,9 +237,15 @@ export function App() {
             regimeHistory={snapshot.marketRegimeHistory}
             signals={signals}
             exposure={exposure}
+            bottleneckItems={snapshot.bottleneckItems ?? []}
+            industryRadar={industryRadar}
+            isLoadingIndustryRadar={isLoadingIndustryRadar}
+            quotes={quotes}
             colorConvention={colorConvention}
             onSelectSymbol={setSelectedSymbol}
             onGoToPortfolio={() => setActiveTab('portfolio')}
+            onGoToBottleneck={() => setActiveTab('bottleneck')}
+            onRefreshIndustryRadar={() => void refreshIndustryRadar(true)}
           />
         )}
 
@@ -195,6 +273,24 @@ export function App() {
             onResetGlobals={resetRule1Globals}
             onChangeStockOverride={setRule1StockOverride}
             onSelectSymbol={setSelectedSymbol}
+          />
+        )}
+
+        {activeTab === 'bottleneck' && (
+          <BottleneckRadarView
+            bottleneckItems={snapshot.bottleneckItems ?? []}
+            bottleneckThemes={snapshot.bottleneckThemes ?? []}
+            bottleneckRules={snapshot.bottleneckRules ?? []}
+            industryRadar={industryRadar}
+            isLoadingIndustryRadar={isLoadingIndustryRadar}
+            quotes={quotes}
+            colorConvention={colorConvention}
+            gasUrl={gasUrl}
+            gasToken={gasToken}
+            workerUrl={workerUrl}
+            onSelectSymbol={setSelectedSymbol}
+            onRefreshIndustryRadar={() => void refreshIndustryRadar(true)}
+            onApplySnapshot={setSnapshot}
           />
         )}
 
@@ -227,6 +323,8 @@ export function App() {
             regime={regime}
             signals={signals}
             exposure={exposure}
+            bottleneckItems={snapshot.bottleneckItems ?? []}
+            industryRadar={industryRadar}
             onUpdateConfig={setSyncConfig}
             onApplySnapshot={setSnapshot}
             onResetBuiltin={resetSnapshotToBuiltin}

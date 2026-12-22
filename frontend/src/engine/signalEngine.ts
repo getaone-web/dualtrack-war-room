@@ -1,5 +1,6 @@
 import type {
   ActionBucket,
+  BottleneckWatchItem,
   HoldingRecord,
   LeftSideRule1Item,
   LiveQuote,
@@ -14,6 +15,7 @@ import type {
   VcpFourWeekEntry,
   WarRoomSnapshot,
 } from '../types/warRoom';
+import { enrichBottleneckItem, isPlaceholderSymbol } from './bottleneckEngine';
 import { computeRule1Valuation } from './valuationEngine';
 
 export function getHoldingStats(holding: HoldingRecord | undefined): {
@@ -139,6 +141,13 @@ export function evaluateAllSignals(
   const leftMap = new Map<string, LeftSideRule1Item>();
   for (const l of snapshot.leftRule1) leftMap.set(l.symbol, l);
 
+  const bottleneckMap = new Map<string, BottleneckWatchItem>();
+  for (const b of snapshot.bottleneckItems ?? []) {
+    if (!isPlaceholderSymbol(b.symbol)) {
+      bottleneckMap.set(b.symbol, enrichBottleneckItem(b));
+    }
+  }
+
   const holdingMap = new Map<string, HoldingRecord>();
   for (const h of holdings) holdingMap.set(h.symbol, h);
 
@@ -147,6 +156,7 @@ export function evaluateAllSignals(
     ...alertMap.keys(),
     ...vcp4wMap.keys(),
     ...leftMap.keys(),
+    ...bottleneckMap.keys(),
     ...holdingMap.keys(),
   ]);
 
@@ -157,6 +167,7 @@ export function evaluateAllSignals(
     const rightAlert = alertMap.get(symbol);
     const vcp4w = vcp4wMap.get(symbol);
     const leftRule1 = leftMap.get(symbol);
+    const bottleneck = bottleneckMap.get(symbol);
     const holding = holdingMap.get(symbol);
 
     const market: MarketType =
@@ -164,6 +175,7 @@ export function evaluateAllSignals(
       leftRule1?.market ??
       rightPool?.market ??
       vcp4w?.market ??
+      bottleneck?.market ??
       holding?.market ??
       (symbol.endsWith('.TW') ? 'TW' : 'US');
 
@@ -172,6 +184,7 @@ export function evaluateAllSignals(
       leftRule1?.name ??
       rightPool?.name ??
       vcp4w?.name ??
+      bottleneck?.name ??
       holding?.name ??
       symbol;
 
@@ -179,6 +192,7 @@ export function evaluateAllSignals(
       rightAlert?.sector ??
       rightPool?.sector ??
       vcp4w?.sector ??
+      bottleneck?.catalystTag ??
       leftRule1?.tierLabel ??
       '核心觀察';
 
@@ -386,6 +400,18 @@ export function evaluateAllSignals(
         priorityScore = 200;
         headlineAction = '溢價偏高｜嚴禁左側追高';
         reasons.push(`高於合理價 +${(valuation.pctToSticker * 100).toFixed(1)}%`);
+      } else if (bottleneck) {
+        priorityScore = bottleneck.pool === 'ACTIVE' ? 370 : bottleneck.isExpired90d ? 220 : 140;
+        if (bottleneck.pool === 'ACTIVE') {
+          headlineAction = `ACTIVE 瓶頸主池 (${bottleneck.bottleneckScore}/8分)｜靜待 BBW 突破`;
+        } else if (bottleneck.isExpired90d) {
+          headlineAction = `⚠️ SEED 滿 ${bottleneck.daysInSeed} 天｜時間停損檢討淘汰`;
+        } else if (bottleneck.pool === 'SEED') {
+          headlineAction = `SEED 靜默觀察池 (${bottleneck.bottleneckScore}/8分)`;
+        } else {
+          headlineAction = `WATCH 瓶頸海選觀察`;
+        }
+        reasons.push(`${bottleneck.catalystTag}｜${bottleneck.notes}`);
       } else {
         priorityScore = 150;
         headlineAction = rightPool?.statusLabel ?? '觀察池追蹤';
@@ -419,6 +445,7 @@ export function evaluateAllSignals(
       rightAlert,
       vcp4w,
       leftRule1,
+      bottleneck,
       valuation,
       holding,
       holdingShares,

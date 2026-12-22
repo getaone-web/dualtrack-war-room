@@ -1,17 +1,24 @@
 import {
   ArrowRight,
+  ArrowsClockwise,
+  Broadcast,
   CheckCircle,
   Crosshair,
   Flame,
   Intersect,
   Prohibit,
   ShieldWarning,
+  Timer,
   TrendUp,
   WarningCircle,
 } from '@phosphor-icons/react';
 import { useState } from 'react';
+import { NON_AI_BENCHMARK_ETFS, enrichBottleneckItem, isPlaceholderSymbol } from '../engine/bottleneckEngine';
 import type {
+  BottleneckWatchItem,
   ColorConvention,
+  IndustryEtfRadarItem,
+  LiveQuote,
   MarketRegime,
   PortfolioExposureSummary,
   UnifiedStockSignal,
@@ -23,18 +30,30 @@ interface MissionControlViewProps {
   regimeHistory: MarketRegime[];
   signals: UnifiedStockSignal[];
   exposure: PortfolioExposureSummary;
+  bottleneckItems: BottleneckWatchItem[];
+  industryRadar: IndustryEtfRadarItem[];
+  isLoadingIndustryRadar: boolean;
+  quotes: Record<string, LiveQuote>;
   colorConvention: ColorConvention;
   onSelectSymbol: (symbol: string) => void;
   onGoToPortfolio: () => void;
+  onGoToBottleneck: () => void;
+  onRefreshIndustryRadar: () => void;
 }
 
 export function MissionControlView({
   regimeHistory,
   signals,
   exposure,
+  bottleneckItems,
+  industryRadar,
+  isLoadingIndustryRadar,
+  quotes,
   colorConvention,
   onSelectSymbol,
   onGoToPortfolio,
+  onGoToBottleneck,
+  onRefreshIndustryRadar,
 }: MissionControlViewProps) {
   const [regimeIdx, setRegimeIdx] = useState(0);
   const regime = regimeHistory[regimeIdx] ?? regimeHistory[0];
@@ -44,6 +63,10 @@ export function MissionControlView({
   const p2 = signals.filter((s) => s.bucket === 'P2_RIGHT_BREAKOUT');
   const p4 = signals.filter((s) => s.bucket === 'P4_BLOCKED');
   const dualTrack = signals.filter((s) => s.isDualTrack);
+  const enrichedBottleneck = bottleneckItems
+    .filter((b) => !isPlaceholderSymbol(b.symbol))
+    .map((b) => enrichBottleneckItem(b));
+  const expiredSeedItems = enrichedBottleneck.filter((b) => b.isExpired90d);
 
   // Margin gauge position between 120% and 200%
   const marginPctPos = Math.max(
@@ -234,6 +257,135 @@ export function MissionControlView({
           <div className="text-xs text-[var(--ink-muted)] border-t border-[var(--border)] pt-3">
             左側雷達：{regime.leftOversoldStatus}
           </div>
+        </div>
+      </section>
+
+      {/* Non-AI Industry ETF Radar Strip */}
+      <section aria-label="非老 AI 產業風向雷達" className="bento-card p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Broadcast size={19} className="text-[var(--accent)]" weight="bold" aria-hidden="true" />
+            <h2 className="text-base font-bold text-[var(--ink-primary)]">
+              非老 AI 產業風向雷達（GRID / ITA / PAVE vs SPY）
+            </h2>
+            {expiredSeedItems.length > 0 && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-[var(--danger-border)] bg-[var(--danger-bg)] px-2 py-0.5 text-[11px] font-bold text-[var(--danger)] tabular-nums">
+                <Timer size={12} weight="bold" aria-hidden="true" />
+                {expiredSeedItems.length} 檔 SEED 滿 90 天：{expiredSeedItems.map((x) => x.symbol).join(', ')}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefreshIndustryRadar}
+              disabled={isLoadingIndustryRadar}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-secondary)] hover:border-[var(--border-strong)] cursor-pointer disabled:opacity-60"
+            >
+              <ArrowsClockwise
+                size={13}
+                className={isLoadingIndustryRadar ? 'animate-spin' : ''}
+                aria-hidden="true"
+              />
+              <span>{isLoadingIndustryRadar ? '偵測中' : '更新風向'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onGoToBottleneck}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--bg-subtle)] px-2.5 py-1 text-xs font-semibold text-[var(--accent)] hover:border-[var(--border-strong)] cursor-pointer"
+            >
+              <span>進入新興瓶頸</span>
+              <ArrowRight size={13} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          {NON_AI_BENCHMARK_ETFS.map((cfg) => {
+            const live = industryRadar.find((r) => r.symbol === cfg.symbol);
+            const q = quotes[cfg.symbol];
+            const price = live?.price || q?.price || 0;
+            const changePct = live?.changePct ?? q?.changePct;
+            const activeTrackSymbols = enrichedBottleneck
+              .filter((b) => b.pool === 'ACTIVE' && b.sourceEtf === cfg.symbol)
+              .map((b) => b.symbol);
+
+            return (
+              <button
+                key={cfg.symbol}
+                type="button"
+                onClick={() => onSelectSymbol(cfg.symbol)}
+                className="bento-subtle p-3.5 text-left hover:border-[var(--border-strong)] transition-colors cursor-pointer space-y-2"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-extrabold text-[var(--ink-primary)]">
+                        {cfg.symbol}
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[11px] font-bold border ${
+                          live?.status === 'LEADING'
+                            ? 'bg-[var(--success-bg)] text-[var(--success)] border-[var(--success-border)]'
+                            : live?.status === 'SQUEEZE'
+                            ? 'bg-[var(--breakout-bg)] text-[var(--breakout)] border-[var(--breakout-border)]'
+                            : live?.status === 'NEUTRAL'
+                            ? 'bg-[var(--warn-bg)] text-[var(--warn)] border-[var(--warn-border)]'
+                            : 'bg-[var(--bg-card)] text-[var(--ink-muted)] border-[var(--border)]'
+                        }`}
+                      >
+                        {live?.statusLabel ?? '待偵測'}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-xs font-semibold text-[var(--ink-secondary)]">
+                      {cfg.trackLabel}
+                    </div>
+                  </div>
+                  <div className="text-right tabular-nums">
+                    <div className="text-sm font-bold text-[var(--ink-primary)]">
+                      {price > 0 ? formatPrice(price, 'US') : '—'}
+                    </div>
+                    {changePct !== undefined && (
+                      <div
+                        className={`text-xs font-semibold ${getDeltaColorClass(
+                          changePct,
+                          'US',
+                          colorConvention
+                        )}`}
+                      >
+                        {formatPct(changePct)}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  <span>
+                    20D RS:{' '}
+                    <strong className="text-[var(--ink-primary)]">
+                      {live?.rs20VsSpy != null
+                        ? `${live.rs20VsSpy >= 0 ? '+' : ''}${live.rs20VsSpy.toFixed(1)}%`
+                        : '—'}
+                    </strong>
+                    {' · '}BBW:{' '}
+                    <strong className="text-[var(--ink-primary)]">
+                      {live?.bbwPct != null ? `${live.bbwPct.toFixed(1)}%` : '—'}
+                    </strong>
+                  </span>
+                  {activeTrackSymbols.length > 0 && (
+                    <span className="font-semibold text-[var(--accent)]">
+                      主池：{activeTrackSymbols.join(' · ')}
+                    </span>
+                  )}
+                </div>
+
+                <div className="text-[11px] text-[var(--ink-secondary)] leading-snug">
+                  {live?.actionHint ?? cfg.focusSummary}
+                </div>
+              </button>
+            );
+          })}
         </div>
       </section>
 

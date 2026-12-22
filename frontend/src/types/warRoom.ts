@@ -7,6 +7,7 @@ export type TabKey =
   | 'mission'
   | 'right'
   | 'left'
+  | 'bottleneck'
   | 'portfolio'
   | 'settings';
 
@@ -200,6 +201,7 @@ export interface UnifiedStockSignal {
   rightAlert?: RightSideAlertItem;
   vcp4w?: VcpFourWeekEntry;
   leftRule1?: LeftSideRule1Item;
+  bottleneck?: BottleneckWatchItem;
   valuation?: Rule1ComputedValuation;
   holding?: HoldingRecord;
   holdingShares: number;
@@ -232,6 +234,94 @@ export interface PortfolioExposureSummary {
   isOverExposed: boolean;
 }
 
+export type BottleneckPoolType = 'ACTIVE' | 'SEED' | 'WATCH';
+export type BottleneckEtfTag = 'GRID' | 'ITA' | 'PAVE' | 'OTHER';
+export type IndustrySignalStatus = 'LEADING' | 'SQUEEZE' | 'NEUTRAL' | 'WEAK';
+
+export interface BottleneckSubScores {
+  orderVisibility: number;
+  pricingPower: number;
+  switchingCost: number;
+  capitalDiscipline: number;
+}
+
+export interface BottleneckWatchItem {
+  symbol: string;
+  name: string;
+  market: MarketType;
+  catalystTag: string;
+  sourceEtf: BottleneckEtfTag;
+  pool: BottleneckPoolType;
+  revenueYoYText: string;
+  scores: BottleneckSubScores;
+  bottleneckScore: number; // 0-8
+  seedAddedDate: string; // YYYY-MM-DD
+  daysInSeed: number;
+  status90dLabel: string;
+  isExpired90d: boolean;
+  isApproaching90d: boolean;
+  isEventWhitelist: boolean;
+  sheetRsText?: string;
+  sheetBbwPctText?: string;
+  sheetVolRatioText?: string;
+  sheetTechState?: string;
+  sheetRrText?: string;
+  notes: string;
+}
+
+export interface BottleneckTheme2027 {
+  id: number;
+  name: string;
+  bottleneckNodes: string;
+  keyIndicators: string;
+  catalystTag: string;
+  relatedEtf?: BottleneckEtfTag;
+  twSupplyChainHint: string;
+}
+
+export interface BottleneckPoolRule {
+  poolName: string;
+  criteria: string;
+  singleStockCap: string;
+  totalAllocation: string;
+  entryRule: string;
+  stopAndExitRule: string;
+}
+
+export interface IndustryEtfBenchmarkConfig {
+  symbol: 'GRID' | 'ITA' | 'PAVE';
+  name: string;
+  trackLabel: string;
+  focusSummary: string;
+  coreHoldings: string[];
+  twMappingHint: string;
+}
+
+export interface IndustryEtfRadarItem {
+  symbol: 'GRID' | 'ITA' | 'PAVE';
+  name: string;
+  trackLabel: string;
+  price: number;
+  changePct?: number;
+  ret20Pct: number | null;
+  ret60Pct: number | null;
+  rs20VsSpy: number | null;
+  rs60VsSpy: number | null;
+  emaTrendOk: boolean;
+  aboveEma50: boolean;
+  bbwPct: number | null;
+  squeezeActive: boolean;
+  volRatio20: number | null;
+  pineBreakoutCond: boolean;
+  vcpMonitorState: VcpMonitorState;
+  status: IndustrySignalStatus;
+  statusLabel: string;
+  actionHint: string;
+  twMappingHint: string;
+  coreHoldings: string[];
+  updatedAt: string;
+}
+
 export interface WarRoomSnapshot {
   syncedAt: string;
   source: 'builtin' | 'gas';
@@ -241,6 +331,9 @@ export interface WarRoomSnapshot {
   vcpFourWeek: VcpFourWeekEntry[];
   rule1Globals: Rule1GlobalParams;
   leftRule1: LeftSideRule1Item[];
+  bottleneckItems?: BottleneckWatchItem[];
+  bottleneckThemes?: BottleneckTheme2027[];
+  bottleneckRules?: BottleneckPoolRule[];
 }
 
 export interface CandlePoint {

@@ -1,5 +1,6 @@
 import {
   ArrowsClockwise,
+  Broadcast,
   ChartLineUp,
   Compass,
   Crosshair,
@@ -26,6 +27,7 @@ const NAV_ITEMS: Array<{ key: TabKey; label: string; icon: typeof Compass }> = [
   { key: 'mission', label: '作戰總覽', icon: Compass },
   { key: 'right', label: '右側 VCP', icon: ChartLineUp },
   { key: 'left', label: '左側 4M 估值', icon: Crosshair },
+  { key: 'bottleneck', label: '新興瓶頸', icon: Broadcast },
   { key: 'portfolio', label: '持倉與控倉', icon: Wallet },
   { key: 'settings', label: '同步與協作', icon: SlidersHorizontal },
 ];
@@ -78,7 +80,7 @@ export function TopNav({
                 type="button"
                 onClick={() => onSelectTab(item.key)}
                 aria-current={isActive ? 'page' : undefined}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                   isActive
                     ? 'bg-[var(--bg-card)] text-[var(--accent)] shadow-xs border border-[var(--border)]'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink-primary)]'

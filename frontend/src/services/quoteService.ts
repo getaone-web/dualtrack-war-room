@@ -1,4 +1,8 @@
-import type { CandlePoint, LiveQuote } from '../types/warRoom';
+import {
+  NON_AI_BENCHMARK_ETFS,
+  evaluateIndustryEtfRadar,
+} from '../engine/bottleneckEngine';
+import type { CandlePoint, IndustryEtfRadarItem, LiveQuote } from '../types/warRoom';
 
 interface QuoteConfig {
   gasUrl?: string;
@@ -291,6 +295,29 @@ export async function fetchHistoricalCandles(
     }
   }
 
+  // Priority 1.5: Private GAS Proxy (Yahoo Finance v8 server-side, zero CORS)
+  if (config.gasUrl && config.gasToken) {
+    try {
+      const range = timeframe === 'weekly' ? '3y' : '2y';
+      const interval = timeframe === 'weekly' ? '1wk' : '1d';
+      const url = `${config.gasUrl.trim()}?action=candles&symbol=${encodeURIComponent(
+        symbol
+      )}&range=${range}&interval=${interval}&token=${encodeURIComponent(config.gasToken.trim())}`;
+      const resp = await fetchWithTimeout(url, 12000);
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          ok?: boolean;
+          candles?: CandlePoint[];
+        };
+        if (json.ok && Array.isArray(json.candles) && json.candles.length > 0) {
+          return { candles: json.candles, source: 'gas-yahoo' };
+        }
+      }
+    } catch {
+      // Fallback to FinMind
+    }
+  }
+
   // Zero-config FinMind fallback
   try {
     const dataset = isTw ? 'TaiwanStockPrice' : 'USStockPrice';
@@ -341,4 +368,21 @@ export async function fetchHistoricalCandles(
       error: err instanceof Error ? err.message : 'K 線載入失敗',
     };
   }
+}
+
+export async function fetchIndustryRadarClientSide(
+  config: QuoteConfig,
+  quotes: Record<string, LiveQuote>
+): Promise<IndustryEtfRadarItem[]> {
+  const spyRes = await fetchHistoricalCandles('SPY', 'daily', config);
+  const spyCandles = spyRes.candles;
+
+  const etfResults = await Promise.all(
+    NON_AI_BENCHMARK_ETFS.map(async (cfg) => {
+      const res = await fetchHistoricalCandles(cfg.symbol, 'daily', config);
+      return evaluateIndustryEtfRadar(cfg, res.candles, spyCandles, quotes[cfg.symbol]);
+    })
+  );
+
+  return etfResults;
 }

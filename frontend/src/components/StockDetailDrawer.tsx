@@ -533,6 +533,46 @@ export function StockDetailDrawer({
           </button>
         </div>
 
+        {signal.bottleneck && (
+          <section className="bento-subtle p-3.5 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-[var(--ink-primary)]">
+                  新興瓶頸純度 {signal.bottleneck.bottleneckScore} / 8 分
+                </span>
+                <span
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                    signal.bottleneck.pool === 'ACTIVE'
+                      ? 'bg-[var(--accent)] text-white'
+                      : 'bg-[var(--warn-bg)] text-[var(--warn)] border border-[var(--warn-border)]'
+                  }`}
+                >
+                  {signal.bottleneck.pool} 池
+                </span>
+                {signal.bottleneck.sourceEtf !== 'OTHER' && (
+                  <span className="rounded bg-[var(--bg-card)] border border-[var(--border)] px-1.5 py-0.5 text-[10px] font-bold">
+                    {signal.bottleneck.sourceEtf}
+                  </span>
+                )}
+              </div>
+              {signal.bottleneck.pool === 'SEED' && (
+                <span
+                  className={`font-bold tabular-nums ${
+                    signal.bottleneck.isExpired90d ? 'text-[var(--danger)]' : 'text-[var(--warn)]'
+                  }`}
+                >
+                  SEED {signal.bottleneck.daysInSeed} / 90 天（{signal.bottleneck.status90dLabel}）
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-[var(--ink-secondary)] tabular-nums">
+              訂 {signal.bottleneck.scores.orderVisibility} · 價{' '}
+              {signal.bottleneck.scores.pricingPower} · 替 {signal.bottleneck.scores.switchingCost} ·
+              資 {signal.bottleneck.scores.capitalDiscipline} ｜ {signal.bottleneck.notes}
+            </div>
+          </section>
+        )}
+
         {/* Mini Interactive Chart with Pine v6 Toggles */}
         <section className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">

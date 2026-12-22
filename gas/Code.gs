@@ -9,6 +9,31 @@
 const SHEET_RIGHT_ID = '1-opmeEVyDhdnekJxaEsc8IeyA7ZDAhT46tC2frs87oU';
 const SHEET_LEFT_ID = '1Zb5lpH9Wg5latlhjGYrL4csHHyLBlGs6Q9Jyncea79o';
 const SHEET_VCP_ID = '1-SWiV3lOaKXkTlfnVDHvUPdolrsjlCP-wbDkGShPrnk';
+const SHEET_BOTTLENECK_ID = '1SCJ8U3GNTXvzCDQ_yd1lU-_CWVzeBO20lEuCiL8wMPo';
+
+const NON_AI_ETF_CONFIGS_ = [
+  {
+    symbol: 'GRID',
+    name: 'First Trust NASDAQ Clean Edge Smart Grid',
+    trackLabel: '電網配電與輸電瓶頸',
+    coreHoldings: ['PWR', 'ETN', 'HUBB', 'JCI'],
+    twMappingHint: '台股重電變壓器、配電盤、高壓線纜族群',
+  },
+  {
+    symbol: 'ITA',
+    name: 'iShares U.S. Aerospace & Defense',
+    trackLabel: '國防航太與軍工安規',
+    coreHoldings: ['GE', 'HWM', 'RTX', 'TDG'],
+    twMappingHint: '台股航太精密鍛件、軍工無人機、低軌衛星地面終端',
+  },
+  {
+    symbol: 'PAVE',
+    name: 'Global X U.S. Infrastructure',
+    trackLabel: '非老 AI 工業與能源基建',
+    coreHoldings: ['PH', 'EMR', 'FAST', 'ROK'],
+    twMappingHint: '台股工業自動化機電、特化耗材、先進封裝量測檢測',
+  },
+];
 
 function getConfig_() {
   const props = PropertiesService.getScriptProperties();
@@ -45,6 +70,30 @@ function doGet(e) {
         .map((s) => s.trim().toUpperCase())
         .filter(Boolean);
       return jsonOutput_({ ok: true, quotes: fetchQuotesServerSide_(syms) });
+    }
+    if (action === 'candles') {
+      const sym = String(params.symbol || '').trim().toUpperCase();
+      const range = String(params.range || '2y').trim();
+      const interval = String(params.interval || '1d').trim();
+      if (!sym) return jsonOutput_({ ok: false, error: 'Missing symbol' });
+      return jsonOutput_({ ok: true, symbol: sym, candles: fetchCandlesServerSide_(sym, range, interval) });
+    }
+    if (action === 'industry_radar') {
+      const force = params.force === '1';
+      return jsonOutput_({
+        ok: true,
+        updatedAt: new Date().toISOString(),
+        etfs: evaluateIndustryEtfRadarServerSide_(force),
+      });
+    }
+    if (action === 'sync_bottleneck_tech') {
+      const syncRes = updateBottleneckSheetTechnicals_();
+      return jsonOutput_({
+        ok: true,
+        updatedCount: syncRes.updatedCount,
+        updatedAt: syncRes.updatedAt,
+        message: '已成功計算並回填第 4 張試算表 P～T 欄（共 ' + syncRes.updatedCount + ' 檔）！',
+      });
     }
     if (action === 'holdings') {
       const raw = PropertiesService.getScriptProperties().getProperty('USER_HOLDINGS_JSON');
@@ -347,6 +396,8 @@ function buildSnapshot_() {
     });
   }
 
+  const bottleneckData = parseBottleneckSheet_();
+
   return {
     syncedAt: new Date().toISOString(),
     source: 'gas',
@@ -356,7 +407,597 @@ function buildSnapshot_() {
     vcpFourWeek: vcpFourWeek,
     rule1Globals: rule1Globals,
     leftRule1: leftRule1,
+    bottleneckItems: bottleneckData.bottleneckItems,
+    bottleneckThemes: bottleneckData.bottleneckThemes,
+    bottleneckRules: bottleneckData.bottleneckRules,
   };
+}
+
+function isPlaceholderSymbol_(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  return /範例|待填|\[|\]/.test(s);
+}
+
+function inferSourceEtf_(catalystTag, notes) {
+  const text = (String(catalystTag || '') + ' ' + String(notes || '')).toUpperCase();
+  if (/\(GRID\)|\bGRID\b|電網|配電|輸電/.test(text)) return 'GRID';
+  if (/\(ITA\)|\bITA\b|航太|國防|軍工|衛星/.test(text)) return 'ITA';
+  if (/\(PAVE\)|\bPAVE\b|工業|自動化|基建|流體/.test(text)) return 'PAVE';
+  return 'OTHER';
+}
+
+function computeDaysSinceIso_(isoDate) {
+  const clean = String(isoDate || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return 0;
+  const parts = clean.split('-');
+  const startMs = Date.UTC(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  const todayStr = Utilities.formatDate(new Date(), 'Asia/Taipei', 'yyyy-MM-dd');
+  const tParts = todayStr.split('-');
+  const endMs = Date.UTC(Number(tParts[0]), Number(tParts[1]) - 1, Number(tParts[2]));
+  if (!isFinite(startMs) || !isFinite(endMs) || endMs <= startMs) return 0;
+  return Math.floor((endMs - startMs) / 86400000);
+}
+
+function findBottleneckListHeader_(rows) {
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const line = rows[i].map((c) => String(c || '')).join('|');
+    if (line.indexOf('代號') >= 0 && line.indexOf('池別') >= 0) {
+      return i;
+    }
+  }
+  return 4; // 0-based Row 5
+}
+
+function parseBottleneckSheet_() {
+  const empty = { bottleneckItems: [], bottleneckThemes: [], bottleneckRules: [] };
+  try {
+    const ss = SpreadsheetApp.openById(SHEET_BOTTLENECK_ID);
+    const listSheet = ss.getSheetByName('雙池追蹤清單');
+    const bottleneckItems = [];
+    if (listSheet && listSheet.getLastRow() > 5) {
+      const lastRow = listSheet.getLastRow();
+      const lastCol = Math.max(listSheet.getLastColumn(), 21);
+      const rows = listSheet.getRange(1, 1, lastRow, lastCol).getValues();
+      const hdrIdx = findBottleneckListHeader_(rows);
+      const hdr = rows[hdrIdx] || [];
+      const cSym = findCol_(hdr, /代號|代碼/, 1);
+      const cName = findCol_(hdr, /名稱/, 2);
+      const cMkt = findCol_(hdr, /市場/, 3);
+      const cTag = findCol_(hdr, /標籤|catalystTag/, 4);
+      const cPool = findCol_(hdr, /池別/, 5);
+      const cYoy = findCol_(hdr, /營收/, 6);
+      const cOrd = findCol_(hdr, /訂單能見度/, 7);
+      const cPrc = findCol_(hdr, /定價權/, 8);
+      const cSwt = findCol_(hdr, /替代難度/, 9);
+      const cCap = findCol_(hdr, /資本消耗/, 10);
+      const cTot = findCol_(hdr, /總分/, 11);
+      const cDate = findCol_(hdr, /加入Seed|加入日期/, 12);
+      const cRs = findCol_(hdr, /RS相對強度/, 15);
+      const cBbw = findCol_(hdr, /BBW百分位/, 16);
+      const cVol = findCol_(hdr, /量比/, 17);
+      const cState = findCol_(hdr, /技術狀態/, 18);
+      const cRr = findCol_(hdr, /R:R/, 19);
+      const cNote = findCol_(hdr, /備註/, 20);
+
+      for (let i = hdrIdx + 1; i < rows.length; i++) {
+        const r = rows[i];
+        const rawSym = String(r[cSym] || '').trim();
+        if (isPlaceholderSymbol_(rawSym)) continue;
+        const mktHint = String(r[cMkt] || '');
+        const sym = normalizeSymbol_(rawSym, mktHint === 'TW' ? '台' : 'US');
+        const market = mktHint.toUpperCase() === 'TW' || sym.endsWith('.TW') || sym.endsWith('.TWO') ? 'TW' : 'US';
+        const poolRaw = String(r[cPool] || 'WATCH').trim().toUpperCase();
+        const pool = poolRaw === 'ACTIVE' ? 'ACTIVE' : poolRaw === 'SEED' ? 'SEED' : 'WATCH';
+        const sOrd = parseNumber_(r[cOrd]) || 0;
+        const sPrc = parseNumber_(r[cPrc]) || 0;
+        const sSwt = parseNumber_(r[cSwt]) || 0;
+        const sCap = parseNumber_(r[cCap]) || 0;
+        const total = parseNumber_(r[cTot]);
+        const bottleneckScore = total !== null ? total : sOrd + sPrc + sSwt + sCap;
+        const seedAddedDate = formatDateIso_(r[cDate]);
+        const daysInSeed = seedAddedDate ? computeDaysSinceIso_(seedAddedDate) : 0;
+        const isExpired90d = pool === 'SEED' && daysInSeed >= 90;
+        const isApproaching90d = pool === 'SEED' && daysInSeed >= 75 && daysInSeed < 90;
+        const status90dLabel = isExpired90d
+          ? '⚠️滿90天檢討淘汰'
+          : pool === 'ACTIVE'
+          ? '現役觀察中'
+          : isApproaching90d
+          ? '⏳ 剩 ' + (90 - daysInSeed) + ' 天到期'
+          : '正常追蹤';
+        const catalystTag = String(r[cTag] || '');
+        const notes = String(r[cNote] || '');
+
+        bottleneckItems.push({
+          symbol: sym,
+          name: String(r[cName] || sym),
+          market: market,
+          catalystTag: catalystTag,
+          sourceEtf: inferSourceEtf_(catalystTag, notes),
+          pool: pool,
+          revenueYoYText: String(r[cYoy] || '—'),
+          scores: {
+            orderVisibility: sOrd,
+            pricingPower: sPrc,
+            switchingCost: sSwt,
+            capitalDiscipline: sCap,
+          },
+          bottleneckScore: bottleneckScore,
+          seedAddedDate: seedAddedDate,
+          daysInSeed: daysInSeed,
+          status90dLabel: status90dLabel,
+          isExpired90d: isExpired90d,
+          isApproaching90d: isApproaching90d,
+          isEventWhitelist: /事件驅動白名單|Event-Only/i.test(notes),
+          sheetRsText: String(r[cRs] || '') || undefined,
+          sheetBbwPctText: String(r[cBbw] || '') || undefined,
+          sheetVolRatioText: String(r[cVol] || '') || undefined,
+          sheetTechState: String(r[cState] || '') || undefined,
+          sheetRrText: String(r[cRr] || '') || undefined,
+          notes: notes,
+        });
+      }
+    }
+
+    const bottleneckThemes = [];
+    const themeSheet = ss.getSheetByName('2027非老AI瓶頸雷達');
+    if (themeSheet && themeSheet.getLastRow() > 4) {
+      const tRows = themeSheet.getDataRange().getValues();
+      const twHints = {
+        1: '台股重電變壓器、配電盤、高壓線纜族群',
+        2: '台股航太精密鍛件、軍工無人機、低軌衛星地面終端',
+        3: '台股半導體特化氣體、光阻耗材、量測/檢測設備族群',
+        4: '台股工業自動化機電、BESS 儲能整合與電力管理系統',
+      };
+      for (let i = 4; i < tRows.length; i++) {
+        const r = tRows[i];
+        const idNum = parseNumber_(r[1]);
+        if (!idNum || !r[2]) continue;
+        const tag = String(r[5] || '');
+        bottleneckThemes.push({
+          id: idNum,
+          name: String(r[2] || ''),
+          bottleneckNodes: String(r[3] || ''),
+          keyIndicators: String(r[4] || ''),
+          catalystTag: tag,
+          relatedEtf: inferSourceEtf_(tag, String(r[2] || '')),
+          twSupplyChainHint: twHints[idNum] || '台股相關高認證門檻供應鏈',
+        });
+      }
+    }
+
+    const bottleneckRules = [];
+    const ruleSheet = ss.getSheetByName('雙池配置與停損規則');
+    if (ruleSheet && ruleSheet.getLastRow() > 4) {
+      const rRows = ruleSheet.getDataRange().getValues();
+      for (let i = 4; i < rRows.length; i++) {
+        const r = rRows[i];
+        if (!r[1]) continue;
+        bottleneckRules.push({
+          poolName: String(r[1] || ''),
+          criteria: String(r[2] || ''),
+          singleStockCap: String(r[3] || ''),
+          totalAllocation: String(r[4] || ''),
+          entryRule: String(r[5] || ''),
+          stopAndExitRule: String(r[6] || ''),
+        });
+      }
+    }
+
+    return {
+      bottleneckItems: bottleneckItems,
+      bottleneckThemes: bottleneckThemes,
+      bottleneckRules: bottleneckRules,
+    };
+  } catch (err) {
+    return empty;
+  }
+}
+
+function fetchCandlesServerSide_(symbol, range, interval) {
+  const rng = range || '2y';
+  const itv = interval || '1d';
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'CANDLES_' + symbol + '_' + rng + '_' + itv;
+  try {
+    const hit = cache.get(cacheKey);
+    if (hit) {
+      const parsed = JSON.parse(hit);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch (e) {
+    // ignore cache error
+  }
+
+  const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'];
+  for (let h = 0; h < hosts.length; h++) {
+    try {
+      const url =
+        'https://' +
+        hosts[h] +
+        '/v8/finance/chart/' +
+        encodeURIComponent(symbol) +
+        '?range=' +
+        encodeURIComponent(rng) +
+        '&interval=' +
+        encodeURIComponent(itv);
+      const resp = UrlFetchApp.fetch(url, {
+        muteHttpExceptions: true,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      if (resp.getResponseCode() !== 200) continue;
+      const json = JSON.parse(resp.getContentText());
+      const res = json.chart && json.chart.result && json.chart.result[0];
+      const ts = (res && res.timestamp) || [];
+      const q = res && res.indicators && res.indicators.quote && res.indicators.quote[0];
+      if (!ts.length || !q || !q.close) continue;
+
+      const candles = [];
+      for (let i = 0; i < ts.length; i++) {
+        const o = q.open && q.open[i];
+        const hi = q.high && q.high[i];
+        const lo = q.low && q.low[i];
+        const c = q.close[i];
+        if (o != null && hi != null && lo != null && c != null) {
+          candles.push({
+            time: Utilities.formatDate(new Date(ts[i] * 1000), 'Asia/Taipei', 'yyyy-MM-dd'),
+            open: Number(o),
+            high: Number(hi),
+            low: Number(lo),
+            close: Number(c),
+            volume: Number(q.volume && q.volume[i] != null ? q.volume[i] : 0),
+          });
+        }
+      }
+      if (candles.length > 0) {
+        try {
+          const serialized = JSON.stringify(candles);
+          if (serialized.length < 90000) {
+            cache.put(cacheKey, serialized, 900);
+          }
+        } catch (e) {
+          // ignore cache quota
+        }
+        return candles;
+      }
+    } catch (e) {
+      // try next host
+    }
+  }
+  return [];
+}
+
+function calcTrailingRet_(candles, lookback) {
+  if (!candles || candles.length <= lookback) return null;
+  const last = candles[candles.length - 1].close;
+  const prev = candles[candles.length - 1 - lookback].close;
+  if (!last || !prev || prev <= 0) return null;
+  return ((last - prev) / prev) * 100;
+}
+
+function computePineAndRsForSymbol_(symbol, benchCandles) {
+  const candles = fetchCandlesServerSide_(symbol, '2y', '1d');
+  if (!candles || candles.length < 65) return null;
+
+  const n = candles.length;
+  const closes = candles.map((c) => c.close);
+  const highs = candles.map((c) => c.high);
+  const lows = candles.map((c) => c.low);
+  const vols = candles.map((c) => c.volume || 0);
+
+  const calcEma = function (arr, p) {
+    const out = new Array(arr.length).fill(null);
+    if (arr.length < p) return out;
+    let sum = 0;
+    for (let i = 0; i < p; i++) sum += arr[i];
+    let e = sum / p;
+    out[p - 1] = e;
+    const k = 2 / (p + 1);
+    for (let i = p; i < arr.length; i++) {
+      e = arr[i] * k + e * (1 - k);
+      out[i] = e;
+    }
+    return out;
+  };
+
+  const ema20 = calcEma(closes, 20);
+  const ema50 = calcEma(closes, 50);
+  const ema200 = calcEma(closes, 200);
+
+  const bbw = new Array(n).fill(null);
+  const bbUpper = new Array(n).fill(null);
+  const bbBasis = new Array(n).fill(null);
+  for (let i = 19; i < n; i++) {
+    let s = 0;
+    for (let j = i - 19; j <= i; j++) s += closes[j];
+    const m = s / 20;
+    let v = 0;
+    for (let j = i - 19; j <= i; j++) v += (closes[j] - m) * (closes[j] - m);
+    const sd = Math.sqrt(v / 20);
+    bbBasis[i] = m;
+    bbUpper[i] = m + 2 * sd;
+    const lo = m - 2 * sd;
+    bbw[i] = m > 0 ? (bbUpper[i] - lo) / m : 0;
+  }
+
+  const bbwNewLow = new Array(n).fill(false);
+  let lastLockedBreakout = null;
+  let lastBreakoutCond = false;
+  for (let i = 0; i < n; i++) {
+    if (i >= 60 && bbw[i] != null) {
+      let minP = Infinity;
+      for (let j = i - 60; j < i; j++) {
+        if (bbw[j] != null && bbw[j] < minP) minP = bbw[j];
+      }
+      if (bbw[i] <= minP) bbwNewLow[i] = true;
+    }
+
+    let sqzActive = false;
+    for (let j = Math.max(0, i - 9); j <= i; j++) {
+      if (bbwNewLow[j]) { sqzActive = true; break; }
+    }
+
+    const tOk =
+      ema20[i] != null &&
+      ema50[i] != null &&
+      ema200[i] != null &&
+      closes[i] > ema20[i] &&
+      ema20[i] > ema50[i] &&
+      ema50[i] > ema200[i];
+
+    let vOk = false;
+    if (i >= 19) {
+      let vSum = 0;
+      for (let j = i - 19; j <= i; j++) vSum += vols[j];
+      const vAvg = vSum / 20;
+      vOk = vAvg > 0 && vols[i] > vAvg * 1.5;
+    }
+
+    const bo = Boolean(
+      i > 0 &&
+        sqzActive &&
+        tOk &&
+        vOk &&
+        bbUpper[i] != null &&
+        bbUpper[i - 1] != null &&
+        closes[i] > bbUpper[i] &&
+        closes[i - 1] <= bbUpper[i - 1]
+    );
+
+    if (i === n - 1) lastBreakoutCond = bo;
+
+    if (bo) {
+      let sLow = Infinity;
+      let sHigh = -Infinity;
+      for (let j = Math.max(0, i - 49); j <= i; j++) {
+        if (lows[j] < sLow) sLow = lows[j];
+        if (highs[j] > sHigh) sHigh = highs[j];
+      }
+      let low10 = Infinity;
+      for (let j = Math.max(0, i - 9); j <= i; j++) if (lows[j] < low10) low10 = lows[j];
+      const stopRef = Math.max(low10, bbBasis[i]);
+      const fib1618 = sLow + Math.max(sHigh - sLow, 0.0001) * 1.618;
+      lastLockedBreakout = {
+        entry: closes[i],
+        stopRef: stopRef,
+        fib1618: fib1618,
+      };
+    }
+  }
+
+  const last = n - 1;
+  let squeezeActive = false;
+  for (let j = Math.max(0, last - 9); j <= last; j++) {
+    if (bbwNewLow[j]) { squeezeActive = true; break; }
+  }
+
+  let volSum20 = 0;
+  for (let j = last - 19; j <= last; j++) volSum20 += vols[j];
+  const volAvg20 = volSum20 / 20;
+  const volRatio20 = volAvg20 > 0 ? vols[last] / volAvg20 : 0;
+
+  const emaTrendOk = Boolean(
+    ema20[last] != null &&
+      ema50[last] != null &&
+      ema200[last] != null &&
+      closes[last] > ema20[last] &&
+      ema20[last] > ema50[last] &&
+      ema50[last] > ema200[last]
+  );
+  const aboveEma50 = Boolean(ema50[last] != null && closes[last] > ema50[last]);
+
+  let countBelow = 0;
+  let validB = 0;
+  for (let j = Math.max(0, last - 60); j < last; j++) {
+    if (bbw[j] != null) {
+      validB++;
+      if (bbw[j] <= bbw[last]) countBelow++;
+    }
+  }
+  const bbwPct = validB > 0 ? (countBelow * 100) / validB : null;
+
+  let rr1618 = null;
+  if (lastLockedBreakout && lastLockedBreakout.entry > lastLockedBreakout.stopRef && lastLockedBreakout.fib1618 > lastLockedBreakout.entry) {
+    rr1618 = (lastLockedBreakout.fib1618 - lastLockedBreakout.entry) / (lastLockedBreakout.entry - lastLockedBreakout.stopRef);
+  }
+
+  const vcpMonitorState = lastBreakoutCond
+    ? 'BREAKOUT'
+    : squeezeActive && emaTrendOk
+    ? 'SQUEEZE_READY'
+    : emaTrendOk
+    ? 'BULL_CONSOLIDATING'
+    : 'TREND_NOT_READY';
+
+  const stateLabel =
+    vcpMonitorState === 'BREAKOUT'
+      ? '突破觸發'
+      : vcpMonitorState === 'SQUEEZE_READY'
+      ? '擠壓待破'
+      : vcpMonitorState === 'BULL_CONSOLIDATING'
+      ? '多頭整理'
+      : '趨勢未齊';
+
+  const ret20 = calcTrailingRet_(candles, 20);
+  const ret60 = calcTrailingRet_(candles, 60);
+  const bench20 = calcTrailingRet_(benchCandles, 20);
+  const bench60 = calcTrailingRet_(benchCandles, 60);
+  const rs20 = ret20 != null && bench20 != null ? ret20 - bench20 : null;
+  const rs60 = ret60 != null && bench60 != null ? ret60 - bench60 : null;
+  const fmtSigned = (v) => (v == null ? '—' : (v >= 0 ? '+' : '') + v.toFixed(1) + '%');
+
+  const prevClose = candles[last - 1].close;
+  const changePct = prevClose > 0 ? ((closes[last] - prevClose) / prevClose) * 100 : 0;
+
+  return {
+    price: closes[last],
+    changePct: changePct,
+    ret20Pct: ret20,
+    ret60Pct: ret60,
+    rs20VsSpy: rs20,
+    rs60VsSpy: rs60,
+    rsText: rs20 == null && rs60 == null ? '—' : '20D ' + fmtSigned(rs20) + ' / 60D ' + fmtSigned(rs60),
+    emaTrendOk: emaTrendOk,
+    aboveEma50: aboveEma50,
+    bbwPct: bbwPct,
+    bbwNewLow: bbwNewLow[last],
+    squeezeActive: squeezeActive,
+    volRatio20: volRatio20,
+    pineBreakoutCond: lastBreakoutCond,
+    vcpMonitorState: vcpMonitorState,
+    stateLabel: stateLabel,
+    rr1618: rr1618,
+  };
+}
+
+function evaluateIndustryEtfRadarServerSide_(forceRefresh) {
+  const cache = CacheService.getScriptCache();
+  const cacheKey = 'INDUSTRY_RADAR_V1';
+  if (!forceRefresh) {
+    try {
+      const hit = cache.get(cacheKey);
+      if (hit) {
+        const parsed = JSON.parse(hit);
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (e) {
+      // ignore
+    }
+  }
+
+  const spyCandles = fetchCandlesServerSide_('SPY', '2y', '1d');
+  const results = [];
+  for (let i = 0; i < NON_AI_ETF_CONFIGS_.length; i++) {
+    const cfg = NON_AI_ETF_CONFIGS_[i];
+    const m = computePineAndRsForSymbol_(cfg.symbol, spyCandles);
+    if (!m) continue;
+
+    let status = 'WEAK';
+    let statusLabel = '⚪ 動能偏弱';
+    let actionHint = '跌破 50EMA 或落後大盤，暫不主動加碼此賽道';
+    if (m.pineBreakoutCond || (m.emaTrendOk && ((m.rs20VsSpy != null && m.rs20VsSpy > 0) || (m.rs60VsSpy != null && m.rs60VsSpy > 0)))) {
+      status = 'LEADING';
+      statusLabel = m.pineBreakoutCond ? '🟢 突破領漲' : '🟢 強勢領漲';
+      actionHint = m.pineBreakoutCond
+        ? 'ETF 觸發 BBW 放量突破，優先檢視現役主池與台股對應供應鏈'
+        : '多頭排列且跑贏 SPY，資金正流入此非老 AI 賽道';
+    } else if ((m.emaTrendOk || m.aboveEma50) && (m.squeezeActive || (m.bbwPct != null && m.bbwPct <= 20))) {
+      status = 'SQUEEZE';
+      statusLabel = '🔵 擠壓蓄勢';
+      actionHint = '波動率壓縮待變盤，留意中段班權重上調與成分股突破';
+    } else if (m.aboveEma50) {
+      status = 'NEUTRAL';
+      statusLabel = '🟡 區間整理';
+      actionHint = '守穩 50EMA 之上整理，維持追蹤現役主池個股結構';
+    }
+
+    results.push({
+      symbol: cfg.symbol,
+      name: cfg.name,
+      trackLabel: cfg.trackLabel,
+      price: m.price,
+      changePct: m.changePct,
+      ret20Pct: m.ret20Pct,
+      ret60Pct: m.ret60Pct,
+      rs20VsSpy: m.rs20VsSpy,
+      rs60VsSpy: m.rs60VsSpy,
+      emaTrendOk: m.emaTrendOk,
+      aboveEma50: m.aboveEma50,
+      bbwPct: m.bbwPct,
+      squeezeActive: m.squeezeActive,
+      volRatio20: m.volRatio20,
+      pineBreakoutCond: m.pineBreakoutCond,
+      vcpMonitorState: m.vcpMonitorState,
+      status: status,
+      statusLabel: statusLabel,
+      actionHint: actionHint,
+      twMappingHint: cfg.twMappingHint,
+      coreHoldings: cfg.coreHoldings,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  if (results.length > 0) {
+    try {
+      cache.put(cacheKey, JSON.stringify(results), 900);
+    } catch (e) {
+      // ignore
+    }
+  }
+  return results;
+}
+
+function updateBottleneckSheetTechnicals_() {
+  const ss = SpreadsheetApp.openById(SHEET_BOTTLENECK_ID);
+  const sheet = ss.getSheetByName('雙池追蹤清單');
+  if (!sheet || sheet.getLastRow() <= 5) {
+    return { updatedCount: 0, updatedAt: new Date().toISOString() };
+  }
+  const lastRow = sheet.getLastRow();
+  const lastCol = Math.max(sheet.getLastColumn(), 21);
+  const rows = sheet.getRange(1, 1, lastRow, lastCol).getValues();
+  const hdrIdx = findBottleneckListHeader_(rows);
+  const hdr = rows[hdrIdx] || [];
+  const cSym = findCol_(hdr, /代號|代碼/, 1);
+  const cMkt = findCol_(hdr, /市場/, 3);
+  const cRs = findCol_(hdr, /RS相對強度/, -1);
+  const cBbw = findCol_(hdr, /BBW百分位/, -1);
+  const cVol = findCol_(hdr, /量比/, -1);
+  const cState = findCol_(hdr, /技術狀態/, -1);
+  const cRr = findCol_(hdr, /R:R/, -1);
+
+  if (cRs < 15 || cBbw < 15 || cVol < 15 || cState < 15 || cRr < 15) {
+    throw new Error('試算表 P～T 欄位位置不符，已中止寫回以保護公式');
+  }
+
+  const spyCandles = fetchCandlesServerSide_('SPY', '2y', '1d');
+  let twBenchCandles = null;
+  let updatedCount = 0;
+
+  for (let i = hdrIdx + 1; i < rows.length; i++) {
+    const rawSym = String(rows[i][cSym] || '').trim();
+    if (isPlaceholderSymbol_(rawSym)) continue;
+    const mktHint = String(rows[i][cMkt] || '');
+    const sym = normalizeSymbol_(rawSym, mktHint === 'TW' ? '台' : 'US');
+    const isTw = mktHint.toUpperCase() === 'TW' || sym.endsWith('.TW') || sym.endsWith('.TWO');
+    if (isTw && twBenchCandles === null) {
+      twBenchCandles = fetchCandlesServerSide_('0050.TW', '2y', '1d');
+    }
+    const bench = isTw && twBenchCandles && twBenchCandles.length > 0 ? twBenchCandles : spyCandles;
+    const m = computePineAndRsForSymbol_(sym, bench);
+    if (!m) continue;
+
+    const rowNum = i + 1;
+    sheet.getRange(rowNum, cRs + 1).setValue(m.rsText);
+    sheet.getRange(rowNum, cBbw + 1).setValue(m.bbwPct != null ? m.bbwPct.toFixed(1) + '%' : '—');
+    sheet.getRange(rowNum, cVol + 1).setValue(m.volRatio20 != null ? m.volRatio20.toFixed(2) + 'x' : '—');
+    sheet.getRange(rowNum, cState + 1).setValue(m.stateLabel);
+    sheet.getRange(rowNum, cRr + 1).setValue(m.rr1618 != null ? '1 : ' + m.rr1618.toFixed(2) : '尚未突破');
+    updatedCount++;
+  }
+
+  return { updatedCount: updatedCount, updatedAt: new Date().toISOString() };
 }
 
 // ---------- Server-side Quote Fetcher (Yahoo v8) ----------
@@ -691,6 +1332,42 @@ function checkIntradayAlerts() {
   pushItems('PINE_BO', pineRes.pineBreakouts, '🔥 VCP BBW 放量突破');
   pushItems('PINE_SQZ', pineRes.pineSqueezes, '💎 BBW 創低擠壓');
 
+  // Active Bottleneck Pool ONLY (score >= 6); SEED stays silent on intraday breakouts
+  const existingAlertSyms = {};
+  snapshot.rightAlerts.forEach((a) => { existingAlertSyms[a.symbol] = true; });
+  const activeBnTargets = (snapshot.bottleneckItems || []).filter(
+    (b) =>
+      b.pool === 'ACTIVE' &&
+      b.bottleneckScore >= 6 &&
+      !existingAlertSyms[b.symbol] &&
+      ((isTwHours && b.market === 'TW') || (isUsHours && b.market === 'US'))
+  );
+  if (activeBnTargets.length > 0) {
+    const bnPineRes = evaluatePineVcpAlertsServerSide_(activeBnTargets);
+    pushItems('BN_BO', bnPineRes.pineBreakouts, '🔥 [瓶頸 ACTIVE] VCP BBW 放量突破');
+    pushItems('BN_SQZ', bnPineRes.pineSqueezes, '💎 [瓶頸 ACTIVE] BBW 創低擠壓');
+  }
+
+  // Non-AI Industry ETF Radar alerts during US hours
+  if (isUsHours) {
+    const etfs = evaluateIndustryEtfRadarServerSide_(true);
+    etfs.forEach(function (e) {
+      if (e.pineBreakoutCond) {
+        const k = 'ETF_BO:' + e.symbol;
+        if (!sent[k]) {
+          sent[k] = true;
+          lines.push('🧭 <b>[非老 AI 產業突破] ' + e.symbol + ' ' + e.trackLabel + '</b> 現價 ' + e.price.toFixed(2) + '｜' + e.actionHint);
+        }
+      } else if (e.squeezeActive && e.emaTrendOk && e.rs20VsSpy != null && e.rs20VsSpy > 0) {
+        const k = 'ETF_SQZ:' + e.symbol;
+        if (!sent[k]) {
+          sent[k] = true;
+          lines.push('🧭 <b>[非老 AI 產業擠壓領漲] ' + e.symbol + ' ' + e.trackLabel + '</b> 現價 ' + e.price.toFixed(2) + '｜20D RS +' + e.rs20VsSpy.toFixed(1) + '%');
+        }
+      }
+    });
+  }
+
   if (lines.length > 0) {
     const bodyHtml = '<ul><li>' + lines.join('</li><li>') + '</li></ul>';
     dispatchAlert_('⚡ 雙軌戰情室｜盤中即時觸價急件', bodyHtml);
@@ -706,6 +1383,79 @@ function sendDailyBriefing_(label) {
   const quotes = fetchQuotesServerSide_(allSyms.filter((v, i, a) => a.indexOf(v) === i));
   const res = evaluateSignalsServerSide_(snapshot, quotes);
   const pineRes = evaluatePineVcpAlertsServerSide_(snapshot.rightAlerts);
+
+  const existingAlertSyms = {};
+  snapshot.rightAlerts.forEach((a) => { existingAlertSyms[a.symbol] = true; });
+  const activeBnItems = (snapshot.bottleneckItems || []).filter(
+    (b) => b.pool === 'ACTIVE' && b.bottleneckScore >= 6 && !existingAlertSyms[b.symbol]
+  );
+  if (activeBnItems.length > 0) {
+    const bnPine = evaluatePineVcpAlertsServerSide_(activeBnItems);
+    bnPine.pineBreakouts.forEach((x) => {
+      x.msg = '[瓶頸 ACTIVE] ' + x.msg;
+      pineRes.pineBreakouts.push(x);
+    });
+    bnPine.pineSqueezes.forEach((x) => {
+      x.msg = '[瓶頸 ACTIVE] ' + x.msg;
+      pineRes.pineSqueezes.push(x);
+    });
+  }
+
+  const etfRadar = evaluateIndustryEtfRadarServerSide_(false);
+  const expiredSeeds = (snapshot.bottleneckItems || []).filter((b) => b.pool === 'SEED' && b.daysInSeed >= 90);
+  const approachingSeeds = (snapshot.bottleneckItems || []).filter((b) => b.pool === 'SEED' && b.daysInSeed >= 75 && b.daysInSeed < 90);
+
+  const etfHtml =
+    etfRadar.length === 0
+      ? '<p style="color:#57534E;margin:4px 0;">（暫無 ETF 資料）</p>'
+      : '<ul style="margin:6px 0;padding-left:18px;">' +
+        etfRadar
+          .map(
+            (e) =>
+              '<li><b>' +
+              e.symbol +
+              '</b>（' +
+              e.trackLabel +
+              '）：' +
+              e.statusLabel +
+              '｜20D RS ' +
+              (e.rs20VsSpy != null ? (e.rs20VsSpy >= 0 ? '+' : '') + e.rs20VsSpy.toFixed(1) + '%' : '—') +
+              '｜BBW ' +
+              (e.bbwPct != null ? e.bbwPct.toFixed(1) + '%' : '—') +
+              '</li>'
+          )
+          .join('') +
+        '</ul>';
+
+  const seed90Html =
+    expiredSeeds.length === 0 && approachingSeeds.length === 0
+      ? '<p style="color:#57534E;margin:4px 0;">（目前無滿 90 天待淘汰之 SEED 標的）</p>'
+      : '<ul style="margin:6px 0;padding-left:18px;">' +
+        expiredSeeds
+          .map(
+            (s) =>
+              '<li style="color:#C81E1E;font-weight:700;">⚠️ ' +
+              s.symbol +
+              ' ' +
+              s.name +
+              '｜已追蹤 ' +
+              s.daysInSeed +
+              ' 天（滿 90 天時間停損檢討淘汰）</li>'
+          )
+          .join('') +
+        approachingSeeds
+          .map(
+            (s) =>
+              '<li style="color:#B45309;">⏳ ' +
+              s.symbol +
+              ' ' +
+              s.name +
+              '｜已追蹤 ' +
+              s.daysInSeed +
+              ' / 90 天（即將到期）</li>'
+          )
+          .join('') +
+        '</ul>';
 
   const fmt = (arr) =>
     arr.length === 0
@@ -741,6 +1491,8 @@ function sendDailyBriefing_(label) {
     '%）<br/><b>融資維持率：</b>' +
     regime.twMarginRatioPct +
     '%</p>' +
+    '<h3 style="color:#1E3A5F;margin:14px 0 4px;">🧭 非老 AI 產業風向（GRID / ITA / PAVE vs SPY）</h3>' +
+    etfHtml +
     '<h3 style="color:#C81E1E;margin:14px 0 4px;">🚨 P0 停損警戒</h3>' +
     fmt(res.p0) +
     '<h3 style="color:#0F766E;margin:14px 0 4px;">🎯 P1 左側甜蜜買點</h3>' +
@@ -749,10 +1501,12 @@ function sendDailyBriefing_(label) {
     fmt(res.p2) +
     '<h3 style="color:#B45309;margin:14px 0 4px;">🛑 P4 紀律攔截（禁止買進）</h3>' +
     fmt(res.p4) +
-    '<h3 style="color:#1E3A5F;margin:14px 0 4px;">⚡ Pine v6 技術雷達（VCP BBW 放量突破）</h3>' +
+    '<h3 style="color:#1E3A5F;margin:14px 0 4px;">⚡ Pine v6 技術雷達（含瓶頸 ACTIVE 主池）</h3>' +
     fmt(pineRes.pineBreakouts) +
     '<h3 style="color:#0284C7;margin:14px 0 4px;">💎 Pine v6 BBW 創低擠壓 (多頭)</h3>' +
     fmt(pineRes.pineSqueezes) +
+    '<h3 style="color:#B45309;margin:14px 0 4px;">⏰ 瓶頸種子池 90 天時間停損檢討</h3>' +
+    seed90Html +
     '<p style="margin-top:16px;"><a href="' +
     cfg.warRoomUrl +
     '" style="display:inline-block;padding:10px 16px;background:#1E3A5F;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;">開啟完整戰情室</a></p>';
@@ -765,6 +1519,11 @@ function sendDailyBriefingTW() {
 }
 
 function sendDailyBriefingUS() {
+  try {
+    updateBottleneckSheetTechnicals_();
+  } catch (e) {
+    // ignore sheet write-back error so briefing still sends
+  }
   sendDailyBriefing_('美股收盤戰報');
 }
 

@@ -1,4 +1,4 @@
-import type { HoldingRecord, WarRoomSnapshot } from '../types/warRoom';
+import type { HoldingRecord, IndustryEtfRadarItem, WarRoomSnapshot } from '../types/warRoom';
 
 export async function fetchGasSnapshot(
   gasUrl: string,
@@ -93,3 +93,59 @@ export async function triggerTestAlert(
 }
 
 export const triggerTestTelegram = triggerTestAlert;
+
+export async function fetchGasIndustryRadar(
+  gasUrl: string,
+  token: string,
+  force = false
+): Promise<{ updatedAt: string; etfs: IndustryEtfRadarItem[] }> {
+  const cleanUrl = gasUrl.trim();
+  const url = `${cleanUrl}?action=industry_radar${force ? '&force=1' : ''}&token=${encodeURIComponent(
+    token.trim()
+  )}`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Apps Script HTTP ${resp.status}`);
+  }
+  const json = (await resp.json()) as {
+    ok: boolean;
+    error?: string;
+    updatedAt?: string;
+    etfs?: IndustryEtfRadarItem[];
+  };
+  if (!json.ok || !json.etfs) {
+    throw new Error(json.error ?? '無法取得產業 ETF 雷達');
+  }
+  return {
+    updatedAt: json.updatedAt || new Date().toISOString(),
+    etfs: json.etfs,
+  };
+}
+
+export async function triggerBottleneckTechSync(
+  gasUrl: string,
+  token: string
+): Promise<{ ok: boolean; updatedCount: number; updatedAt: string; message: string }> {
+  const cleanUrl = gasUrl.trim();
+  const url = `${cleanUrl}?action=sync_bottleneck_tech&token=${encodeURIComponent(token.trim())}`;
+  const resp = await fetch(url);
+  if (!resp.ok) {
+    throw new Error(`Apps Script HTTP ${resp.status}`);
+  }
+  const json = (await resp.json()) as {
+    ok: boolean;
+    error?: string;
+    updatedCount?: number;
+    updatedAt?: string;
+    message?: string;
+  };
+  if (!json.ok) {
+    throw new Error(json.error ?? '試算表技術欄位回填失敗');
+  }
+  return {
+    ok: true,
+    updatedCount: json.updatedCount ?? 0,
+    updatedAt: json.updatedAt ?? new Date().toISOString(),
+    message: json.message ?? `已回填 ${json.updatedCount ?? 0} 檔技術面欄位`,
+  };
+}
