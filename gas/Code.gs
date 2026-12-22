@@ -485,6 +485,150 @@ function evaluateSignalsServerSide_(snapshot, quotes) {
   return alerts;
 }
 
+function evaluatePineVcpAlertsServerSide_(alerts) {
+  const out = { pineBreakouts: [], pineSqueezes: [] };
+  for (let idx = 0; idx < alerts.length; idx++) {
+    const a = alerts[idx];
+    try {
+      const url =
+        'https://query1.finance.yahoo.com/v8/finance/chart/' +
+        encodeURIComponent(a.symbol) +
+        '?range=2y&interval=1d';
+      const resp = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      if (resp.getResponseCode() !== 200) continue;
+      const json = JSON.parse(resp.getContentText());
+      const res = json.chart && json.chart.result && json.chart.result[0];
+      const q = res && res.indicators && res.indicators.quote && res.indicators.quote[0];
+      if (!q || !q.close || q.close.length < 210) continue;
+
+      const closes = [];
+      const highs = [];
+      const lows = [];
+      const vols = [];
+      for (let i = 0; i < q.close.length; i++) {
+        if (q.close[i] != null && q.high[i] != null && q.low[i] != null) {
+          closes.push(Number(q.close[i]));
+          highs.push(Number(q.high[i]));
+          lows.push(Number(q.low[i]));
+          vols.push(Number(q.volume && q.volume[i] != null ? q.volume[i] : 0));
+        }
+      }
+      const n = closes.length;
+      if (n < 210) continue;
+
+      const calcEma = function (arr, p) {
+        const resEma = new Array(arr.length).fill(null);
+        let sum = 0;
+        for (let i = 0; i < p; i++) sum += arr[i];
+        let e = sum / p;
+        resEma[p - 1] = e;
+        const k = 2 / (p + 1);
+        for (let i = p; i < arr.length; i++) {
+          e = arr[i] * k + e * (1 - k);
+          resEma[i] = e;
+        }
+        return resEma;
+      };
+
+      const ema20 = calcEma(closes, 20);
+      const ema50 = calcEma(closes, 50);
+      const ema200 = calcEma(closes, 200);
+
+      const bbw = new Array(n).fill(null);
+      const bbUpper = new Array(n).fill(null);
+      const bbBasis = new Array(n).fill(null);
+      for (let i = 19; i < n; i++) {
+        let s = 0;
+        for (let j = i - 19; j <= i; j++) s += closes[j];
+        const m = s / 20;
+        let v = 0;
+        for (let j = i - 19; j <= i; j++) v += (closes[j] - m) * (closes[j] - m);
+        const sd = Math.sqrt(v / 20);
+        bbBasis[i] = m;
+        bbUpper[i] = m + 2 * sd;
+        const lo = m - 2 * sd;
+        bbw[i] = m > 0 ? (bbUpper[i] - lo) / m : 0;
+      }
+
+      const bbwNewLow = new Array(n).fill(false);
+      for (let i = 60; i < n; i++) {
+        if (bbw[i] == null) continue;
+        let minP = Infinity;
+        for (let j = i - 60; j < i; j++) {
+          if (bbw[j] != null && bbw[j] < minP) minP = bbw[j];
+        }
+        if (bbw[i] <= minP) bbwNewLow[i] = true;
+      }
+
+      const last = n - 1;
+      let squeezeActive = false;
+      for (let j = last - 9; j <= last; j++) {
+        if (j >= 0 && bbwNewLow[j]) { squeezeActive = true; break; }
+      }
+
+      let volSum20 = 0;
+      for (let j = last - 19; j <= last; j++) volSum20 += vols[j];
+      const volAvg20 = volSum20 / 20;
+      const volRatio = volAvg20 > 0 ? vols[last] / volAvg20 : 0;
+      const volOk = vols[last] > volAvg20 * 1.5;
+
+      const trendOk =
+        closes[last] > ema20[last] &&
+        ema20[last] > ema50[last] &&
+        ema50[last] > ema200[last];
+
+      let countBelow = 0;
+      let validB = 0;
+      for (let j = last - 60; j < last; j++) {
+        if (bbw[j] != null) {
+          validB++;
+          if (bbw[j] <= bbw[last]) countBelow++;
+        }
+      }
+      const bbwPct = validB > 0 ? (countBelow * 100) / validB : null;
+
+      const breakoutCond =
+        squeezeActive &&
+        trendOk &&
+        volOk &&
+        closes[last] > bbUpper[last] &&
+        closes[last - 1] <= bbUpper[last - 1];
+
+      if (breakoutCond) {
+        let sLow = Infinity;
+        let sHigh = -Infinity;
+        for (let j = last - 49; j <= last; j++) {
+          if (lows[j] < sLow) sLow = lows[j];
+          if (highs[j] > sHigh) sHigh = highs[j];
+        }
+        let low10 = Infinity;
+        for (let j = last - 9; j <= last; j++) if (lows[j] < low10) low10 = lows[j];
+        const stopRef = Math.max(low10, bbBasis[last]);
+        const fib1618 = sLow + Math.max(sHigh - sLow, 0.0001) * 1.618;
+        const rr = closes[last] > stopRef && fib1618 > closes[last]
+          ? ((fib1618 - closes[last]) / (closes[last] - stopRef)).toFixed(2)
+          : '-';
+        out.pineBreakouts.push({
+          symbol: a.symbol,
+          name: a.name,
+          price: closes[last],
+          msg: 'BBW百分位 ' + (bbwPct != null ? bbwPct.toFixed(1) + '%' : '-') + '｜量比 ' + volRatio.toFixed(2) + 'x｜Fib1.618 R:R 1:' + rr,
+        });
+      } else if (bbwNewLow[last] && trendOk) {
+        out.pineSqueezes.push({
+          symbol: a.symbol,
+          name: a.name,
+          price: closes[last],
+          msg: '多頭排列且 BBW 創 60 日新低擠壓（百分位 ' + (bbwPct != null ? bbwPct.toFixed(1) + '%' : '-') + '）',
+        });
+      }
+    } catch (e) {
+      // ignore per-symbol chart error
+    }
+  }
+  return out;
+}
+
 function checkIntradayAlerts() {
   const now = new Date();
   const hhmm = Number(Utilities.formatDate(now, 'Asia/Taipei', 'HHmm'));
@@ -541,6 +685,12 @@ function checkIntradayAlerts() {
   pushItems('P1', res.p1, '🎯');
   pushItems('P2', res.p2, '🚀');
 
+  const pineRes = evaluatePineVcpAlertsServerSide_(
+    snapshot.rightAlerts.filter((a) => (isTwHours && a.market === 'TW') || (isUsHours && a.market === 'US'))
+  );
+  pushItems('PINE_BO', pineRes.pineBreakouts, '🔥 VCP BBW 放量突破');
+  pushItems('PINE_SQZ', pineRes.pineSqueezes, '💎 BBW 創低擠壓');
+
   if (lines.length > 0) {
     const bodyHtml = '<ul><li>' + lines.join('</li><li>') + '</li></ul>';
     dispatchAlert_('⚡ 雙軌戰情室｜盤中即時觸價急件', bodyHtml);
@@ -555,6 +705,7 @@ function sendDailyBriefing_(label) {
   const allSyms = snapshot.rightAlerts.map((a) => a.symbol).concat(snapshot.leftRule1.map((l) => l.symbol));
   const quotes = fetchQuotesServerSide_(allSyms.filter((v, i, a) => a.indexOf(v) === i));
   const res = evaluateSignalsServerSide_(snapshot, quotes);
+  const pineRes = evaluatePineVcpAlertsServerSide_(snapshot.rightAlerts);
 
   const fmt = (arr) =>
     arr.length === 0
@@ -598,6 +749,10 @@ function sendDailyBriefing_(label) {
     fmt(res.p2) +
     '<h3 style="color:#B45309;margin:14px 0 4px;">🛑 P4 紀律攔截（禁止買進）</h3>' +
     fmt(res.p4) +
+    '<h3 style="color:#1E3A5F;margin:14px 0 4px;">⚡ Pine v6 技術雷達（VCP BBW 放量突破）</h3>' +
+    fmt(pineRes.pineBreakouts) +
+    '<h3 style="color:#0284C7;margin:14px 0 4px;">💎 Pine v6 BBW 創低擠壓 (多頭)</h3>' +
+    fmt(pineRes.pineSqueezes) +
     '<p style="margin-top:16px;"><a href="' +
     cfg.warRoomUrl +
     '" style="display:inline-block;padding:10px 16px;background:#1E3A5F;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;">開啟完整戰情室</a></p>';

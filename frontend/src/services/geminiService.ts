@@ -5,7 +5,7 @@ import type {
   UnifiedStockSignal,
 } from '../types/warRoom';
 
-export const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = 'gemini-helium';
 export const FALLBACK_GEMINI_MODEL = 'gemini-3.5-flash-lite';
 
 export const GEMINI_MODEL_OPTIONS: Array<{
@@ -14,8 +14,13 @@ export const GEMINI_MODEL_OPTIONS: Array<{
   description: string;
 }> = [
   {
+    id: 'gemini-helium',
+    label: 'Gemini Helium（最新推薦）',
+    description: 'Google 2026 年 12 月最新高效能主力模型，支援 1M 上下文與更低輸出消耗',
+  },
+  {
     id: 'gemini-4-hydrogen',
-    label: 'Gemini 4 Hydrogen（預設推薦）',
+    label: 'Gemini 4 Hydrogen（穩定平衡）',
     description: '兼顧速度與推論品質；若遇限流或 404 自動備援切換 Flash-Lite',
   },
   {
@@ -44,33 +49,52 @@ export async function fetchAvailableGeminiModels(
   const key = apiKey.trim();
   if (!key) throw new Error('請先輸入 Gemini API Key');
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(
-    key
-  )}`;
-  const resp = await fetch(url);
-  if (!resp.ok) {
-    throw new Error(`無法取得模型列表 (HTTP ${resp.status})`);
-  }
-  const json = (await resp.json()) as {
-    models?: Array<{
-      name?: string;
-      displayName?: string;
-      supportedGenerationMethods?: string[];
-    }>;
-  };
+  const collected = new Map<string, { id: string; displayName: string }>();
+  let pageToken = '';
 
-  return (json.models ?? [])
-    .filter(
-      (m) =>
-        m.name &&
-        m.name.includes('gemini') &&
-        (m.supportedGenerationMethods ?? []).includes('generateContent')
-    )
-    .map((m) => ({
-      id: m.name!.replace(/^models\//, ''),
-      displayName: m.displayName || m.name!.replace(/^models\//, ''),
-    }))
-    .sort((a, b) => b.id.localeCompare(a.id));
+  for (let page = 0; page < 10; page++) {
+    const tokenParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const url = `https://generativelanguage.googleapis.com/v1beta/models?pageSize=200${tokenParam}&key=${encodeURIComponent(
+      key
+    )}`;
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      throw new Error(`無法取得模型列表 (HTTP ${resp.status})`);
+    }
+    const json = (await resp.json()) as {
+      models?: Array<{
+        name?: string;
+        displayName?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+      nextPageToken?: string;
+    };
+
+    for (const m of json.models ?? []) {
+      if (!m.name) continue;
+      if (!(m.supportedGenerationMethods ?? []).includes('generateContent')) continue;
+      const id = m.name.replace(/^models\//, '');
+      const text = `${id} ${m.displayName ?? ''}`;
+      if (!/gemini|helium|neon|hydrogen|carbon|gemma/i.test(text)) continue;
+      if (/embedding|imagen|veo|aqa/i.test(id)) continue;
+      if (!collected.has(id)) {
+        collected.set(id, {
+          id,
+          displayName: m.displayName || id,
+        });
+      }
+    }
+
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+
+  return [...collected.values()].sort((a, b) => {
+    const aHe = a.id.includes('helium') ? 1 : 0;
+    const bHe = b.id.includes('helium') ? 1 : 0;
+    if (aHe !== bHe) return bHe - aHe;
+    return b.id.localeCompare(a.id);
+  });
 }
 
 export function buildWeeklyGeminiPrompt(

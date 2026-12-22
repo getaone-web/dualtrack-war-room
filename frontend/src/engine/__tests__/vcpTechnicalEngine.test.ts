@@ -124,4 +124,30 @@ describe('vcpTechnicalEngine', () => {
     expect(conc.length).toBeGreaterThan(0);
     expect(conc.every((c) => typeof c.exceedsCap === 'boolean')).toBe(true);
   });
+
+  it('replays Pine v6 BBW Squeeze, single-bar breakout, and locks Fib targets against later bars', () => {
+    const candles = buildSyntheticBreakoutCandles('breakout');
+    const atBreakout = analyzeVcpBollingerFib(candles);
+    expect(atBreakout).not.toBeNull();
+    expect(atBreakout!.pineBreakoutCond).toBe(true);
+    expect(atBreakout!.vcpMonitorState).toBe('BREAKOUT');
+    expect(atBreakout!.bbwPct).not.toBeNull();
+    expect(atBreakout!.lockedBreakout).not.toBeNull();
+    const locked1618 = atBreakout!.lockedBreakout!.fib1618;
+    expect(atBreakout!.rr1618).not.toBeNull();
+
+    // Append 2 subsequent bars that keep closing above upper BB and making higher highs
+    const next1 = new Date(Date.UTC(2026, 0, 1 + 211)).toISOString().slice(0, 10);
+    const next2 = new Date(Date.UTC(2026, 0, 1 + 212)).toISOString().slice(0, 10);
+    const extended: CandlePoint[] = [
+      ...candles,
+      { time: next1, open: 154.5, high: 160.0, low: 154.0, close: 159.0, volume: 2_600_000 },
+      { time: next2, open: 159.0, high: 165.0, low: 158.0, close: 164.0, volume: 2_800_000 },
+    ];
+    const later = analyzeVcpBollingerFib(extended);
+    // Does not re-trigger on consecutive bars, and Fib 1.618 stays locked to original breakout!
+    expect(later!.pineBreakoutCond).toBe(false);
+    expect(later!.barsSinceLastBreakout).toBe(2);
+    expect(later!.lockedBreakout!.fib1618).toBeCloseTo(locked1618, 6);
+  });
 });

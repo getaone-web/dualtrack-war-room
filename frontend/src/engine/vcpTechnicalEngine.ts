@@ -1,9 +1,12 @@
 import type {
   BollingerPoint,
+  BreakoutMarker,
   CandlePoint,
   EmaPoint,
+  LockedFibBreakout,
   MarketType,
   PositionSizeResult,
+  VcpMonitorState,
   VcpTechnicalAnalysis,
 } from '../types/warRoom';
 
@@ -93,9 +96,22 @@ export function calcBollingerSeries(
   return result;
 }
 
+function calcRR(
+  entry: number | undefined,
+  stop: number | undefined,
+  target: number | undefined
+): number | null {
+  if (entry === undefined || stop === undefined || target === undefined) return null;
+  const risk = entry - stop;
+  const reward = target - entry;
+  if (risk <= 0 || reward <= 0) return null;
+  return reward / risk;
+}
+
 /**
- * Full VCP × Bollinger Squeeze/Expansion × Fibonacci Pro technical analyzer
- * Aligns with vcp_bb_fib_pro.pine & my_stock_terminal_vcp_module.js.
+ * Full VCP × Bollinger Squeeze/Expansion × Locked Fibonacci Pro technical analyzer.
+ * Faithfully ports the user's Pine Script v6 ("VCP BBW Squeeze Breakout + Locked Fib")
+ * while retaining Squat, 3-Day Fail, ADR%, and Left-Side 4M Oversold Radar metrics.
  */
 export function analyzeVcpBollingerFib(
   rawCandles: CandlePoint[],
@@ -104,6 +120,17 @@ export function analyzeVcpBollingerFib(
     sheetStop?: number;
     sqzLook?: number;
     sqzTol?: number;
+    bbLen?: number;
+    bbMult?: number;
+    bbwLookback?: number;
+    squeezeWin?: number;
+    volLen?: number;
+    volMult?: number;
+    emaFastLen?: number;
+    emaMidLen?: number;
+    emaSlowLen?: number;
+    useEma200?: boolean;
+    fibLookback?: number;
   }
 ): VcpTechnicalAnalysis | null {
   if (rawCandles.length < 22) return null;
@@ -113,53 +140,178 @@ export function analyzeVcpBollingerFib(
   const closes = candles.map((c) => c.close);
   const volumes = candles.map((c) => c.volume ?? 0);
 
+  const bbLen = options?.bbLen ?? 20;
+  const bbMult = options?.bbMult ?? 2.0;
+  const bbwLookback = options?.bbwLookback ?? 60;
+  const squeezeWin = options?.squeezeWin ?? 10;
+  const volLen = options?.volLen ?? 20;
+  const volMult = options?.volMult ?? 1.5;
+  const emaFastLen = options?.emaFastLen ?? 20;
+  const emaMidLen = options?.emaMidLen ?? 50;
+  const emaSlowLen = options?.emaSlowLen ?? 200;
+  const useEma200 = options?.useEma200 ?? true;
+  const fibLookback = options?.fibLookback ?? 50;
+
   const sma50Arr = calcSmaSeries(closes, 50);
   const sma200Arr = calcSmaSeries(closes, 200);
+  const vol20Arr = calcSmaSeries(volumes, volLen);
   const vol50Arr = calcSmaSeries(volumes, 50);
   const ema5Arr = calcEmaSeries(closes, 5);
   const ema10Arr = calcEmaSeries(closes, 10);
-  const ema20Arr = calcEmaSeries(closes, 20);
+  const ema20Arr = calcEmaSeries(closes, emaFastLen);
+  const ema50Arr = calcEmaSeries(closes, emaMidLen);
+  const ema200Arr = calcEmaSeries(closes, emaSlowLen);
   const rsi14 = calcRsi14(closes);
 
-  const bbSeries = calcBollingerSeries(candles, 20, 2.0);
+  const bbSeries = calcBollingerSeries(candles, bbLen, bbMult);
+  const bbByIndex: Array<BollingerPoint | null> = new Array(n).fill(null);
   const bbByTime = new Map<string, BollingerPoint>();
   for (const b of bbSeries) bbByTime.set(b.time, b);
 
   const ema10Series: EmaPoint[] = [];
   const ema20Series: EmaPoint[] = [];
+  const ema50Series: EmaPoint[] = [];
+  const ema200Series: EmaPoint[] = [];
   for (let i = 0; i < n; i++) {
+    bbByIndex[i] = bbByTime.get(candles[i].time) ?? null;
     if (ema10Arr[i] !== null) ema10Series.push({ time: candles[i].time, value: ema10Arr[i]! });
     if (ema20Arr[i] !== null) ema20Series.push({ time: candles[i].time, value: ema20Arr[i]! });
+    if (ema50Arr[i] !== null) ema50Series.push({ time: candles[i].time, value: ema50Arr[i]! });
+    if (ema200Arr[i] !== null) ema200Series.push({ time: candles[i].time, value: ema200Arr[i]! });
   }
 
+  // Legacy tolerance squeeze (for wasSqzWithin5)
   const sqzLook = options?.sqzLook ?? 60;
   const sqzTol = options?.sqzTol ?? 1.25;
-
-  const squeezeFlags: boolean[] = new Array(n).fill(false);
+  const squeezeTolFlags: boolean[] = new Array(n).fill(false);
   for (let i = 0; i < n; i++) {
-    const bb = bbByTime.get(candles[i].time);
+    const bb = bbByIndex[i];
     if (!bb) continue;
     const start = Math.max(0, i - sqzLook + 1);
     let minW = Infinity;
     for (let j = start; j <= i; j++) {
-      const b2 = bbByTime.get(candles[j].time);
+      const b2 = bbByIndex[j];
       if (b2 && b2.width < minW) minW = b2.width;
     }
     if (minW < Infinity) {
-      squeezeFlags[i] = bb.width <= minW * sqzTol;
+      squeezeTolFlags[i] = bb.width <= minW * sqzTol;
+    }
+  }
+
+  // Pine Script v6 bar-by-bar replay: bbwNewLow, squeezeActive, emaTrendOk, volOk20, breakoutCond, Locked Fib
+  const bbwNewLowArr: boolean[] = new Array(n).fill(false);
+  const squeezeActiveArr: boolean[] = new Array(n).fill(false);
+  const squeezeTimes: string[] = [];
+  const breakoutMarkers: BreakoutMarker[] = [];
+  let lockedBreakout: LockedFibBreakout | null = null;
+  let lastBreakoutCond = false;
+
+  for (let i = 0; i < n; i++) {
+    const bb = bbByIndex[i];
+    if (bb) {
+      const start = Math.max(0, i - bbwLookback);
+      let priorMin = Infinity;
+      let validPrior = 0;
+      for (let j = start; j < i; j++) {
+        const bPrev = bbByIndex[j];
+        if (bPrev) {
+          validPrior++;
+          if (bPrev.width < priorMin) priorMin = bPrev.width;
+        }
+      }
+      if (validPrior >= 10 && bb.width <= priorMin) {
+        bbwNewLowArr[i] = true;
+        squeezeTimes.push(candles[i].time);
+      }
+    }
+
+    let sqzActive = false;
+    for (let j = Math.max(0, i - squeezeWin + 1); j <= i; j++) {
+      if (bbwNewLowArr[j]) {
+        sqzActive = true;
+        break;
+      }
+    }
+    squeezeActiveArr[i] = sqzActive;
+
+    const eFast = ema20Arr[i];
+    const eMid = ema50Arr[i];
+    const eSlow = ema200Arr[i];
+    const c = candles[i].close;
+    const trendOkBar = useEma200
+      ? Boolean(eFast !== null && eMid !== null && eSlow !== null && c > eFast && eFast > eMid && eMid > eSlow)
+      : Boolean(eFast !== null && eMid !== null && c > eFast && eFast > eMid);
+
+    const vAvg = vol20Arr[i];
+    const volOkBar = Boolean(vAvg !== null && vAvg > 0 && (candles[i].volume ?? 0) > vAvg * volMult);
+
+    const prevBb = i > 0 ? bbByIndex[i - 1] : null;
+    const boCond = Boolean(
+      sqzActive &&
+        trendOkBar &&
+        volOkBar &&
+        bb &&
+        prevBb &&
+        c > bb.upper &&
+        candles[i - 1].close <= prevBb.upper
+    );
+
+    if (i === n - 1) lastBreakoutCond = boCond;
+
+    if (boCond) {
+      let swingLow = Infinity;
+      let swingHigh = -Infinity;
+      for (let j = Math.max(0, i - fibLookback + 1); j <= i; j++) {
+        if (candles[j].low < swingLow) swingLow = candles[j].low;
+        if (candles[j].high > swingHigh) swingHigh = candles[j].high;
+      }
+      const swingRange = Math.max(swingHigh - swingLow, 0.0001);
+
+      let low10 = Infinity;
+      for (let j = Math.max(0, i - 9); j <= i; j++) {
+        if (candles[j].low < low10) low10 = candles[j].low;
+      }
+      const stopRef = Math.max(low10, bb!.mid);
+
+      lockedBreakout = {
+        barIndex: i,
+        time: candles[i].time,
+        entry: c,
+        stop: stopRef,
+        swingLow,
+        swingHigh,
+        fib1272: swingLow + swingRange * 1.272,
+        fib1618: swingLow + swingRange * 1.618,
+        fib2000: swingLow + swingRange * 2.0,
+      };
+      breakoutMarkers.push({ time: candles[i].time, price: candles[i].low });
     }
   }
 
   const lastIdx = n - 1;
   const last = candles[lastIdx];
-  const prev = candles[lastIdx - 1];
-  const lastBb = bbByTime.get(last.time) ?? null;
-  const prevBb = bbByTime.get(prev.time) ?? null;
+  const lastBb = bbByIndex[lastIdx];
+  const prevBb = bbByIndex[lastIdx - 1];
 
-  const isSqueeze = squeezeFlags[lastIdx];
+  // f_bbw_percentile on last bar
+  let bbwPct: number | null = null;
+  if (lastBb) {
+    let countBelow = 0;
+    let validBars = 0;
+    for (let j = Math.max(0, lastIdx - bbwLookback); j < lastIdx; j++) {
+      const bPast = bbByIndex[j];
+      if (bPast) {
+        validBars++;
+        if (bPast.width <= lastBb.width) countBelow++;
+      }
+    }
+    if (validBars > 0) bbwPct = (countBelow * 100) / validBars;
+  }
+
+  const isSqueeze = squeezeTolFlags[lastIdx];
   let wasSqzWithin5 = false;
   for (let i = Math.max(0, lastIdx - 5); i <= lastIdx; i++) {
-    if (squeezeFlags[i]) {
+    if (squeezeTolFlags[i]) {
       wasSqzWithin5 = true;
       break;
     }
@@ -169,7 +321,7 @@ export function analyzeVcpBollingerFib(
     lastBb && prevBb && last.close > lastBb.upper && lastBb.upper > prevBb.upper
   );
 
-  // 20-day pivot high (excluding current bar) & 10-day VCP contraction low (excluding current bar)
+  // 20-day pivot high & 10-day VCP contraction low (excluding current bar)
   let pivotHigh20: number | null = null;
   if (lastIdx >= 20) {
     let maxH = -Infinity;
@@ -193,10 +345,16 @@ export function analyzeVcpBollingerFib(
   const ema5 = ema5Arr[lastIdx];
   const ema10 = ema10Arr[lastIdx];
   const ema20 = ema20Arr[lastIdx];
+  const ema50 = ema50Arr[lastIdx];
+  const ema200 = ema200Arr[lastIdx];
+  const vol20 = vol20Arr[lastIdx];
   const vol50 = vol50Arr[lastIdx];
 
   const volRatio = vol50 && vol50 > 0 ? (last.volume ?? 0) / vol50 : null;
   const volSurge = volRatio !== null && volRatio >= 1.5;
+
+  const volRatio20 = vol20 && vol20 > 0 ? (last.volume ?? 0) / vol20 : null;
+  const volOk20 = volRatio20 !== null && volRatio20 > volMult;
 
   const barRange = Math.max(last.high - last.low, 0.0001);
   const closePos = (last.close - last.low) / barRange;
@@ -205,6 +363,11 @@ export function analyzeVcpBollingerFib(
   const trendOK = Boolean(
     sma50 !== null && sma200 !== null && last.close > sma50 && last.close > sma200 && sma50 > sma200
   );
+
+  const hasEnoughForEma200 = ema200 !== null;
+  const emaTrendOk = useEma200
+    ? Boolean(ema20 !== null && ema50 !== null && ema200 !== null && last.close > ema20 && ema20 > ema50 && ema50 > ema200)
+    : Boolean(ema20 !== null && ema50 !== null && last.close > ema20 && ema20 > ema50);
 
   const breakoutSig = Boolean(
     trendOK &&
@@ -220,7 +383,7 @@ export function analyzeVcpBollingerFib(
     pivotHigh20 !== null && last.high > pivotHigh20 && volSurge && closePos < 0.5
   );
 
-  // 3-Day follow-through failure: within 1..3 bars after a volume-backed pivot breakout, close < breakout midpoint on >50D avg vol
+  // 3-Day follow-through failure
   let fail3Day = false;
   for (let offset = 1; offset <= 3; offset++) {
     const boIdx = lastIdx - offset;
@@ -252,19 +415,19 @@ export function analyzeVcpBollingerFib(
   }
   const adrPct20 = adrCount > 0 ? adrSum / adrCount : null;
 
-  // Fibonacci fixed anchors: 0% = vcpLastLow10, 100% = sheetPivot ?? pivotHigh20
+  // Fallback Fib if no locked historical breakout occurred
   const activeLow = vcpLastLow10;
   const activePivot = options?.sheetPivot ?? pivotHigh20;
-  let fib1272: number | null = null;
-  let fib1618: number | null = null;
+  let fib1272: number | null = lockedBreakout?.fib1272 ?? null;
+  let fib1618: number | null = lockedBreakout?.fib1618 ?? null;
   let fib2618: number | null = null;
   let retrace382: number | null = null;
   let retrace618: number | null = null;
 
   if (activeLow !== null && activePivot !== null && activePivot > activeLow) {
     const span = activePivot - activeLow;
-    fib1272 = activeLow + span * 1.272;
-    fib1618 = activeLow + span * 1.618;
+    if (fib1272 === null) fib1272 = activeLow + span * 1.272;
+    if (fib1618 === null) fib1618 = activeLow + span * 1.618;
     fib2618 = activeLow + span * 2.618;
 
     let recentHigh = activePivot;
@@ -297,11 +460,22 @@ export function analyzeVcpBollingerFib(
     const start = Math.max(0, lastIdx - sqzLook + 1);
     let minW = Infinity;
     for (let j = start; j <= lastIdx; j++) {
-      const b2 = bbByTime.get(candles[j].time);
+      const b2 = bbByIndex[j];
       if (b2 && b2.width < minW) minW = b2.width;
     }
     if (minW < Infinity) bbWidthMinPct = minW * 100;
   }
+
+  const squeezeActive = squeezeActiveArr[lastIdx];
+  const vcpMonitorState: VcpMonitorState = lastBreakoutCond
+    ? 'BREAKOUT'
+    : squeezeActive && emaTrendOk
+    ? 'SQUEEZE_READY'
+    : emaTrendOk
+    ? 'BULL_CONSOLIDATING'
+    : 'TREND_NOT_READY';
+
+  const barsSinceLastBreakout = lockedBreakout ? lastIdx - lockedBreakout.barIndex : null;
 
   return {
     latestClose: last.close,
@@ -310,10 +484,14 @@ export function analyzeVcpBollingerFib(
     ema5,
     ema10,
     ema20,
+    ema50,
+    ema200,
     rsi14,
     bbSeries,
     ema10Series,
     ema20Series,
+    ema50Series,
+    ema200Series,
     bbWidthPct: lastBb ? lastBb.width * 100 : null,
     bbWidthMinPct,
     isSqueeze,
@@ -340,6 +518,22 @@ export function analyzeVcpBollingerFib(
     reclaimedShortEma,
     vdu,
     leftRadarStage,
+    bbwPct,
+    bbwNewLow: bbwNewLowArr[lastIdx],
+    squeezeActive,
+    squeezeTimes,
+    emaTrendOk,
+    hasEnoughForEma200,
+    volRatio20,
+    volOk20,
+    pineBreakoutCond: lastBreakoutCond,
+    vcpMonitorState,
+    lockedBreakout,
+    barsSinceLastBreakout,
+    rr1272: calcRR(lockedBreakout?.entry, lockedBreakout?.stop, lockedBreakout?.fib1272),
+    rr1618: calcRR(lockedBreakout?.entry, lockedBreakout?.stop, lockedBreakout?.fib1618),
+    rr2000: calcRR(lockedBreakout?.entry, lockedBreakout?.stop, lockedBreakout?.fib2000),
+    breakoutMarkers,
   };
 }
 

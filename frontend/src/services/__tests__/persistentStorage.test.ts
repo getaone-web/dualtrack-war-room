@@ -20,10 +20,11 @@ describe('persistentStorage & geminiService', () => {
     expect(decoded.geminiModel).toBe('gemini-3.5-flash-lite');
   });
 
-  it('migrates deprecated gemini-2.5-flash to default model while preserving valid selections', () => {
-    expect(normalizeGeminiModel('')).toBe(DEFAULT_GEMINI_MODEL);
-    expect(normalizeGeminiModel('gemini-2.5-flash')).toBe(DEFAULT_GEMINI_MODEL);
-    expect(normalizeGeminiModel('models/gemini-2.5-flash')).toBe(DEFAULT_GEMINI_MODEL);
+  it('migrates deprecated gemini-2.5-flash to gemini-helium while preserving valid selections', () => {
+    expect(DEFAULT_GEMINI_MODEL).toBe('gemini-helium');
+    expect(normalizeGeminiModel('')).toBe('gemini-helium');
+    expect(normalizeGeminiModel('gemini-2.5-flash')).toBe('gemini-helium');
+    expect(normalizeGeminiModel('models/gemini-2.5-flash')).toBe('gemini-helium');
     expect(normalizeGeminiModel('gemini-3.5-flash-lite')).toBe('gemini-3.5-flash-lite');
     expect(normalizeGeminiModel('models/gemini-4-neon')).toBe('gemini-4-neon');
   });

@@ -6,6 +6,7 @@ import {
   LineSeries,
   LineStyle,
   createChart,
+  createSeriesMarkers,
 } from 'lightweight-charts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -61,10 +62,13 @@ export function StockDetailDrawer({
   }>({ loading: false });
   const [copied, setCopied] = useState(false);
 
-  // Chart overlay toggles
+  // Pine v6 chart overlay toggles
   const [showBb, setShowBb] = useState(true);
   const [showEma, setShowEma] = useState(true);
   const [showFib, setShowFib] = useState(true);
+  const [showSqueezeBg, setShowSqueezeBg] = useState(true);
+  const [useEma200, setUseEma200] = useState(true);
+  const [rrTarget, setRrTarget] = useState<'1272' | '1618' | '2000'>('1618');
 
   // Position sizing state
   const [riskPct, setRiskPct] = useState(1.0);
@@ -122,10 +126,11 @@ export function StockDetailDrawer({
     return analyzeVcpBollingerFib(candles, {
       sheetPivot: signal.rightAlert?.pivotPrice,
       sheetStop: signal.rightAlert?.stopLossPrice,
+      useEma200,
     });
-  }, [signal, candles, timeframe]);
+  }, [signal, candles, timeframe, useEma200]);
 
-  // Render Lightweight Charts v5 with Bollinger, EMA 10/20, and Fib levels
+  // Render Lightweight Charts v5 with Pine v6 BB, EMA 20/50/200, Squeeze Bg, Markers & Locked Fib
   useEffect(() => {
     if (!signal || !chartContainerRef.current || candles.length === 0) return;
 
@@ -143,7 +148,7 @@ export function StockDetailDrawer({
 
     const chart = createChart(container, {
       width: container.clientWidth,
-      height: 310,
+      height: 320,
       layout: {
         background: { type: ColorType.Solid, color: isDark ? '#14171C' : '#FFFFFF' },
         textColor: isDark ? '#CBD5E1' : '#374151',
@@ -160,6 +165,30 @@ export function StockDetailDrawer({
         borderColor: isDark ? '#303844' : '#E4E2DA',
       },
     });
+
+    // Squeeze background highlight (BBW new low bars)
+    if (showSqueezeBg && tech && tech.squeezeTimes.length > 0) {
+      const sqzSet = new Set(tech.squeezeTimes);
+      const sqzBgSeries = chart.addSeries(HistogramSeries, {
+        priceScaleId: 'squeeze_bg',
+        priceLineVisible: false,
+        lastValueVisible: false,
+      });
+      sqzBgSeries.priceScale().applyOptions({
+        scaleMargins: { top: 0, bottom: 0 },
+      });
+      sqzBgSeries.setData(
+        candles.map((c) => ({
+          time: c.time,
+          value: sqzSet.has(c.time) ? 1 : 0,
+          color: sqzSet.has(c.time)
+            ? isDark
+              ? 'rgba(0, 229, 255, 0.14)'
+              : 'rgba(6, 182, 212, 0.14)'
+            : 'transparent',
+        }))
+      );
+    }
 
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor,
@@ -180,9 +209,22 @@ export function StockDetailDrawer({
       }))
     );
 
+    if (tech && tech.breakoutMarkers.length > 0) {
+      createSeriesMarkers(
+        candleSeries,
+        tech.breakoutMarkers.map((m) => ({
+          time: m.time,
+          position: 'belowBar' as const,
+          color: '#00C853',
+          shape: 'arrowUp' as const,
+          text: 'VCP+',
+        }))
+      );
+    }
+
     const volumeSeries = chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
-      priceScaleId: '',
+      priceScaleId: 'vol',
     });
     volumeSeries.priceScale().applyOptions({
       scaleMargins: { top: 0.84, bottom: 0 },
@@ -198,7 +240,7 @@ export function StockDetailDrawer({
     // Bollinger Bands (20, 2σ)
     if (showBb && tech && tech.bbSeries.length > 0) {
       const bbUpper = chart.addSeries(LineSeries, {
-        color: '#6366F1',
+        color: '#2962FF',
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         priceLineVisible: false,
@@ -207,7 +249,7 @@ export function StockDetailDrawer({
       bbUpper.setData(tech.bbSeries.map((b) => ({ time: b.time, value: b.upper })));
 
       const bbMid = chart.addSeries(LineSeries, {
-        color: '#94A3B8',
+        color: '#787B86',
         lineWidth: 1,
         lineStyle: LineStyle.Dotted,
         priceLineVisible: false,
@@ -216,7 +258,7 @@ export function StockDetailDrawer({
       bbMid.setData(tech.bbSeries.map((b) => ({ time: b.time, value: b.mid })));
 
       const bbLower = chart.addSeries(LineSeries, {
-        color: '#6366F1',
+        color: '#2962FF',
         lineWidth: 1,
         lineStyle: LineStyle.Dashed,
         priceLineVisible: false,
@@ -225,25 +267,34 @@ export function StockDetailDrawer({
       bbLower.setData(tech.bbSeries.map((b) => ({ time: b.time, value: b.lower })));
     }
 
-    // EMA 10 & EMA 20
+    // EMA 20 / 50 / 200
     if (showEma && tech) {
-      if (tech.ema10Series.length > 0) {
-        const ema10Line = chart.addSeries(LineSeries, {
-          color: '#D97706',
-          lineWidth: 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-        });
-        ema10Line.setData(tech.ema10Series);
-      }
       if (tech.ema20Series.length > 0) {
         const ema20Line = chart.addSeries(LineSeries, {
-          color: '#0284C7',
+          color: '#00C853',
           lineWidth: 1,
           priceLineVisible: false,
           lastValueVisible: false,
         });
         ema20Line.setData(tech.ema20Series);
+      }
+      if (tech.ema50Series.length > 0) {
+        const ema50Line = chart.addSeries(LineSeries, {
+          color: '#FF9100',
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        ema50Line.setData(tech.ema50Series);
+      }
+      if (useEma200 && tech.ema200Series.length > 0) {
+        const ema200Line = chart.addSeries(LineSeries, {
+          color: '#E040FB',
+          lineWidth: 2,
+          priceLineVisible: false,
+          lastValueVisible: false,
+        });
+        ema200Line.setData(tech.ema200Series);
       }
     }
 
@@ -269,11 +320,40 @@ export function StockDetailDrawer({
       addLevel(signal.rightAlert.maxChasePrice, '+5%禁追', '#B45309');
       addLevel(signal.rightAlert.stopLossPrice, '停損', '#C81E1E');
     }
-    if (showFib && tech) {
-      addLevel(tech.fib1272, 'Fib 1.272', '#0D9488', LineStyle.Dotted);
-      addLevel(tech.fib1618, 'Fib 1.618', '#059669', LineStyle.Dotted);
-      addLevel(tech.retrace382, '回測 0.382', '#64748B', LineStyle.Dotted);
+
+    // Locked Fib segments from breakout bar to latest bar (or price lines if breakout is on final bar)
+    if (showFib && tech?.lockedBreakout) {
+      const lb = tech.lockedBreakout;
+      const lastTime = candles[candles.length - 1].time;
+      if (lb.time !== lastTime) {
+        const drawLockedSeg = (val: number, color: string, style = LineStyle.Dashed) => {
+          const seg = chart.addSeries(LineSeries, {
+            color,
+            lineWidth: 1,
+            lineStyle: style,
+            priceLineVisible: false,
+            lastValueVisible: true,
+          });
+          seg.setData([
+            { time: lb.time, value: val },
+            { time: lastTime, value: val },
+          ]);
+        };
+        drawLockedSeg(lb.fib1272, '#00B8D9');
+        drawLockedSeg(lb.fib1618, '#FFB300');
+        drawLockedSeg(lb.fib2000, '#FF5252');
+        drawLockedSeg(lb.stop, '#9E9E9E', LineStyle.Dotted);
+      } else {
+        addLevel(lb.fib1272, 'Fib 1.272', '#00B8D9');
+        addLevel(lb.fib1618, 'Fib 1.618', '#FFB300');
+        addLevel(lb.fib2000, 'Fib 2.000', '#FF5252');
+        addLevel(lb.stop, '防守線', '#9E9E9E', LineStyle.Dotted);
+      }
+    } else if (showFib && tech) {
+      addLevel(tech.fib1272, 'Fib 1.272', '#00B8D9', LineStyle.Dotted);
+      addLevel(tech.fib1618, 'Fib 1.618', '#FFB300', LineStyle.Dotted);
     }
+
     if (signal.valuation) {
       addLevel(signal.valuation.stickerPrice, '合理價', '#64748B');
       addLevel(signal.valuation.aiBuyPrice, '7折AI', '#0F766E');
@@ -295,17 +375,33 @@ export function StockDetailDrawer({
       ro.disconnect();
       chart.remove();
     };
-  }, [signal, candles, timeframe, theme, colorConvention, showBb, showEma, showFib, tech]);
+  }, [
+    signal,
+    candles,
+    timeframe,
+    theme,
+    colorConvention,
+    showBb,
+    showEma,
+    showFib,
+    showSqueezeBg,
+    useEma200,
+    tech,
+  ]);
 
   if (!signal) return null;
 
-  const defaultEntry = signal.rightAlert?.pivotPrice ?? signal.livePrice;
-  const defaultStop =
+  const defaultEntry =
+    tech?.lockedBreakout?.entry ?? signal.rightAlert?.pivotPrice ?? signal.livePrice;
+  const fallbackStop =
+    tech?.lockedBreakout?.stop ??
     signal.rightAlert?.stopLossPrice ??
-    (tech?.vcpLastLow10 ? Math.max(defaultEntry * 0.94, tech.vcpLastLow10) : defaultEntry * 0.94);
+    (tech?.vcpLastLow10 && tech.vcpLastLow10 < defaultEntry
+      ? Math.max(defaultEntry * 0.94, tech.vcpLastLow10)
+      : defaultEntry * 0.94);
 
   const parsedEntry = Number(customEntry) > 0 ? Number(customEntry) : defaultEntry;
-  const parsedStop = Number(customStop) > 0 ? Number(customStop) : defaultStop;
+  const parsedStop = Number(customStop) > 0 ? Number(customStop) : fallbackStop;
 
   const posSize = calculatePositionSize({
     totalCapitalTwd: exposure.totalCapitalTwd,
@@ -317,6 +413,22 @@ export function StockDetailDrawer({
     currentExposurePct: exposure.totalExposurePct,
     regimeCapMax: exposure.regimeCapMax,
   });
+
+  const activeRR =
+    rrTarget === '1272'
+      ? tech?.rr1272 ?? null
+      : rrTarget === '2000'
+      ? tech?.rr2000 ?? null
+      : tech?.rr1618 ?? null;
+
+  const stateBadge =
+    tech?.vcpMonitorState === 'BREAKOUT'
+      ? { label: '突破觸發', cls: 'bg-[var(--success-bg)] text-[var(--success)] border-[var(--success-border)]' }
+      : tech?.vcpMonitorState === 'SQUEEZE_READY'
+      ? { label: '擠壓待破', cls: 'bg-[var(--breakout-bg)] text-[var(--breakout)] border-[var(--breakout-border)]' }
+      : tech?.vcpMonitorState === 'BULL_CONSOLIDATING'
+      ? { label: '多頭整理', cls: 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border)]' }
+      : { label: '趨勢未齊', cls: 'bg-[var(--bg-card)] text-[var(--ink-muted)] border-[var(--border)]' };
 
   const handleOpenTerminal = async () => {
     try {
@@ -421,11 +533,11 @@ export function StockDetailDrawer({
           </button>
         </div>
 
-        {/* Mini Interactive Chart with Bollinger, EMA, Fib Toggles */}
+        {/* Mini Interactive Chart with Pine v6 Toggles */}
         <section className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-              戰術參考 K 線（VCP × 布林帶 × Fib）
+              戰術參考 K 線（Pine v6 · BBW 擠壓 × 鎖定 Fib）
             </h3>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -448,7 +560,7 @@ export function StockDetailDrawer({
                     : 'border-[var(--border)] text-[var(--ink-muted)]'
                 }`}
               >
-                EMA 10/20
+                EMA 20/50/200
               </button>
               <button
                 type="button"
@@ -459,7 +571,29 @@ export function StockDetailDrawer({
                     : 'border-[var(--border)] text-[var(--ink-muted)]'
                 }`}
               >
-                Fib 延伸線
+                鎖定 Fib
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowSqueezeBg((v) => !v)}
+                className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                  showSqueezeBg
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] text-[var(--ink-muted)]'
+                }`}
+              >
+                擠壓背景
+              </button>
+              <button
+                type="button"
+                onClick={() => setUseEma200((v) => !v)}
+                className={`rounded-md border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                  useEma200
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] text-[var(--ink-muted)]'
+                }`}
+              >
+                EMA200 濾網
               </button>
 
               <div className="flex rounded-lg bg-[var(--bg-subtle)] p-0.5 border border-[var(--border)]">
@@ -481,11 +615,11 @@ export function StockDetailDrawer({
             </div>
           </div>
 
-          <div className="relative rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--bg-card)] min-h-[310px]">
-            <div ref={chartContainerRef} className="w-full h-[310px]" />
+          <div className="relative rounded-xl border border-[var(--border)] overflow-hidden bg-[var(--bg-card)] min-h-[320px]">
+            <div ref={chartContainerRef} className="w-full h-[320px]" />
             {chartState.loading && (
               <div className="absolute inset-0 flex items-center justify-center bg-[var(--bg-card)]/80 text-xs font-semibold text-[var(--ink-muted)]">
-                載入歷史 K 線與計算布林帶中...
+                載入歷史 K 線與計算 BBW 擠壓中...
               </div>
             )}
             {!chartState.loading && chartState.error && (
@@ -505,27 +639,27 @@ export function StockDetailDrawer({
           </div>
         </section>
 
-        {/* VCP × Bollinger Squeeze & 3 Pro Signals */}
+        {/* Pine v6 5-Row VCP 監控面板 + Squat/Fail3Day */}
         {tech && (
           <section className="bento-subtle p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[var(--ink-primary)]">
-                VCP 收斂 × 布林壓縮體檢（日線）
-              </h3>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-[var(--ink-primary)]">
+                  VCP 監控面板（Pine v6 · 日線）
+                </h3>
+                <span className={`rounded border px-2 py-0.5 text-[11px] font-bold ${stateBadge.cls}`}>
+                  {stateBadge.label}
+                </span>
+              </div>
               <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
-                {tech.breakoutSig && (
-                  <span className="rounded bg-[var(--success-bg)] border border-[var(--success-border)] px-2 py-0.5 text-[var(--success)]">
-                    🚀 VCP+布林點火突破
-                  </span>
-                )}
                 {tech.squatSig && (
                   <span className="rounded bg-[var(--warn-bg)] border border-[var(--warn-border)] px-2 py-0.5 text-[var(--warn)]">
-                    ⚠️ 爆量蹲下 (Squat) 警示
+                    ⚠️ 爆量蹲下 (Squat)
                   </span>
                 )}
                 {tech.fail3Day && (
                   <span className="rounded bg-[var(--danger-bg)] border border-[var(--danger-border)] px-2 py-0.5 text-[var(--danger)]">
-                    🔻 突破後 3 日跟進失敗
+                    🔻 3 日跟進失敗
                   </span>
                 )}
               </div>
@@ -533,66 +667,119 @@ export function StockDetailDrawer({
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-center tabular-nums">
               <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border)] p-2">
-                <div className="text-[10px] text-[var(--ink-muted)]">布林帶寬度</div>
-                <div className="text-xs font-bold text-[var(--ink-primary)]">
-                  {tech.bbWidthPct !== null ? `${tech.bbWidthPct.toFixed(1)}%` : '-'}
+                <div className="text-[10px] text-[var(--ink-muted)]">BBW 百分位</div>
+                <div
+                  className={`text-xs font-bold ${
+                    tech.bbwPct !== null && tech.bbwPct <= 10
+                      ? 'text-[var(--breakout)]'
+                      : tech.bbwPct !== null && tech.bbwPct <= 25
+                      ? 'text-[var(--success)]'
+                      : 'text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {tech.bbwPct !== null ? `${tech.bbwPct.toFixed(1)}%` : '-'}
                 </div>
-                <div className="text-[10px] text-[var(--accent)]">
-                  {tech.isSqueeze ? '60日極致壓縮' : tech.wasSqzWithin5 ? '5日內曾壓縮' : '常態波動'}
+                <div className="text-[10px] text-[var(--ink-muted)]">
+                  {tech.bbwNewLow
+                    ? '創 60D 新低擠壓'
+                    : tech.squeezeActive
+                    ? '10 根擠壓視窗內'
+                    : '常態波動'}
                 </div>
               </div>
+
               <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border)] p-2">
-                <div className="text-[10px] text-[var(--ink-muted)]">上軌開口</div>
-                <div className="text-xs font-bold text-[var(--ink-primary)]">
-                  {tech.bbExpUp ? '已向上開口' : '未開口'}
+                <div className="text-[10px] text-[var(--ink-muted)]">量比 (V/MA20)</div>
+                <div
+                  className={`text-xs font-bold ${
+                    tech.volOk20 ? 'text-[var(--success)]' : 'text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {tech.volRatio20 !== null ? `${tech.volRatio20.toFixed(2)}x` : '-'}
                 </div>
-                <div className="text-[10px] text-[var(--ink-muted)]">C &gt; 上軌且上揚</div>
+                <div className="text-[10px] text-[var(--ink-muted)]">門檻 &gt; 1.5x</div>
               </div>
+
               <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border)] p-2">
-                <div className="text-[10px] text-[var(--ink-muted)]">量能倍數</div>
-                <div className="text-xs font-bold text-[var(--ink-primary)]">
-                  {tech.volRatio !== null ? `${tech.volRatio.toFixed(2)}x` : '-'}
+                <div className="text-[10px] text-[var(--ink-muted)]">盈虧比 (R:R)</div>
+                <div
+                  className={`text-xs font-bold ${
+                    activeRR !== null && activeRR >= 2.0
+                      ? 'text-[var(--success)]'
+                      : activeRR !== null && activeRR >= 1.2
+                      ? 'text-[var(--warn)]'
+                      : 'text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {activeRR !== null ? `1 : ${activeRR.toFixed(2)}` : '尚未突破'}
                 </div>
-                <div className="text-[10px] text-[var(--ink-muted)]">vs 50D 均量</div>
+                <div className="mt-0.5 flex justify-center gap-1">
+                  {(['1272', '1618', '2000'] as const).map((t) => (
+                    <button
+                      key={t}
+                      type="button"
+                      onClick={() => setRrTarget(t)}
+                      className={`px-1 rounded text-[9px] font-bold cursor-pointer ${
+                        rrTarget === t
+                          ? 'bg-[var(--accent)] text-white'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {t === '1272' ? '1.27' : t === '1618' ? '1.62' : '2.0'}
+                    </button>
+                  ))}
+                </div>
               </div>
+
               <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border)] p-2">
-                <div className="text-[10px] text-[var(--ink-muted)]">收盤位階</div>
+                <div className="text-[10px] text-[var(--ink-muted)]">前次突破</div>
                 <div className="text-xs font-bold text-[var(--ink-primary)]">
-                  {tech.closePos !== null ? `${Math.round(tech.closePos * 100)}%` : '-'}
+                  {tech.barsSinceLastBreakout !== null
+                    ? `${tech.barsSinceLastBreakout} 根前`
+                    : '尚無紀錄'}
                 </div>
-                <div className="text-[10px] text-[var(--ink-muted)]">門檻 ≥ 50%</div>
+                <div className="text-[10px] text-[var(--ink-muted)] truncate">
+                  {tech.lockedBreakout ? tech.lockedBreakout.time : '50D 區間待破'}
+                </div>
               </div>
+
               <div className="rounded-lg bg-[var(--bg-card)] border border-[var(--border)] p-2">
                 <div className="text-[10px] text-[var(--ink-muted)]">20D ADR%</div>
                 <div className="text-xs font-bold text-[var(--ink-primary)]">
                   {tech.adrPct20 !== null ? `${tech.adrPct20.toFixed(2)}%` : '-'}
                 </div>
-                <div className="text-[10px] text-[var(--ink-muted)]">日均震幅</div>
+                <div className="text-[10px] text-[var(--ink-muted)]">
+                  {tech.hasEnoughForEma200 ? 'EMA200 已載入' : 'K棒不足200根'}
+                </div>
               </div>
             </div>
 
-            {(tech.fib1272 || tech.fib1618) && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums pt-1 border-t border-[var(--border)]">
-                <div>
-                  <span className="text-[var(--ink-muted)]">Fib 1.272：</span>
-                  <span className="font-bold">{formatPrice(tech.fib1272, signal.market)}</span>
-                </div>
-                <div>
-                  <span className="text-[var(--ink-muted)]">Fib 1.618：</span>
-                  <span className="font-bold text-[var(--success)]">
-                    {formatPrice(tech.fib1618, signal.market)}
+            {tech.lockedBreakout && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-card)] border border-[var(--border)] px-3 py-2 text-xs tabular-nums">
+                <div className="flex flex-wrap gap-3">
+                  <span>
+                    鎖定進場：<b>{formatPrice(tech.lockedBreakout.entry, signal.market)}</b>
+                  </span>
+                  <span>
+                    防守線：<b className="text-[var(--danger)]">{formatPrice(tech.lockedBreakout.stop, signal.market)}</b>
+                  </span>
+                  <span>
+                    1.618：<b className="text-[var(--success)]">{formatPrice(tech.lockedBreakout.fib1618, signal.market)}</b>
+                  </span>
+                  <span>
+                    2.000：<b>{formatPrice(tech.lockedBreakout.fib2000, signal.market)}</b>
                   </span>
                 </div>
-                <div>
-                  <span className="text-[var(--ink-muted)]">回測 0.382：</span>
-                  <span className="font-bold">{formatPrice(tech.retrace382, signal.market)}</span>
-                </div>
-                <div>
-                  <span className="text-[var(--ink-muted)]">失效 0.618：</span>
-                  <span className="font-bold text-[var(--danger)]">
-                    {formatPrice(tech.retrace618, signal.market)}
-                  </span>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomEntry(tech.lockedBreakout!.entry.toFixed(2));
+                    setCustomStop(tech.lockedBreakout!.stop.toFixed(2));
+                  }}
+                  className="text-[11px] font-bold text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  帶入部位計算機 ↓
+                </button>
               </div>
             )}
 
@@ -650,7 +837,7 @@ export function StockDetailDrawer({
               <input
                 type="number"
                 step="any"
-                value={customStop || defaultStop.toFixed(2)}
+                value={customStop || fallbackStop.toFixed(2)}
                 onChange={(e) => setCustomStop(e.target.value)}
                 className="w-full rounded border border-[var(--border)] bg-[var(--bg-card)] px-2 py-1 font-bold text-[var(--danger)]"
               />

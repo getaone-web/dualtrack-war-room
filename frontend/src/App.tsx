@@ -178,6 +178,9 @@ export function App() {
             vcpFourWeek={snapshot.vcpFourWeek}
             regime={regime}
             colorConvention={colorConvention}
+            gasUrl={gasUrl}
+            gasToken={gasToken}
+            workerUrl={workerUrl}
             onSelectSymbol={setSelectedSymbol}
           />
         )}

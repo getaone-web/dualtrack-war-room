@@ -227,14 +227,14 @@ export async function fetchHistoricalCandles(
   config: QuoteConfig
 ): Promise<{ candles: CandlePoint[]; source: string; error?: string }> {
   const isTw = symbol.endsWith('.TW') || symbol.endsWith('.TWO');
-  const daysBack = timeframe === 'weekly' ? 540 : 210;
+  const daysBack = timeframe === 'weekly' ? 900 : 450;
   const startDate = new Date(Date.now() - daysBack * 86400 * 1000).toISOString().slice(0, 10);
 
   // Try worker Yahoo Finance proxy first if user configured it
   if (config.workerUrl) {
     try {
       const cleanWorker = config.workerUrl.replace(/\/+$/, '');
-      const range = timeframe === 'weekly' ? '2y' : '9mo';
+      const range = timeframe === 'weekly' ? '3y' : '2y';
       const interval = timeframe === 'weekly' ? '1wk' : '1d';
       const targetUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
         symbol

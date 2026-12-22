@@ -265,6 +265,29 @@ export interface EmaPoint {
   value: number;
 }
 
+export interface LockedFibBreakout {
+  barIndex: number;
+  time: string;
+  entry: number;
+  stop: number;
+  swingLow: number;
+  swingHigh: number;
+  fib1272: number;
+  fib1618: number;
+  fib2000: number;
+}
+
+export type VcpMonitorState =
+  | 'BREAKOUT'
+  | 'SQUEEZE_READY'
+  | 'BULL_CONSOLIDATING'
+  | 'TREND_NOT_READY';
+
+export interface BreakoutMarker {
+  time: string;
+  price: number;
+}
+
 export interface VcpTechnicalAnalysis {
   latestClose: number;
   sma50: number | null;
@@ -272,10 +295,14 @@ export interface VcpTechnicalAnalysis {
   ema5: number | null;
   ema10: number | null;
   ema20: number | null;
+  ema50: number | null;
+  ema200: number | null;
   rsi14: number | null;
   bbSeries: BollingerPoint[];
   ema10Series: EmaPoint[];
   ema20Series: EmaPoint[];
+  ema50Series: EmaPoint[];
+  ema200Series: EmaPoint[];
   bbWidthPct: number | null;
   bbWidthMinPct: number | null;
   isSqueeze: boolean;
@@ -302,6 +329,23 @@ export interface VcpTechnicalAnalysis {
   reclaimedShortEma: boolean;
   vdu: boolean;
   leftRadarStage: 'TRANCHE_1_READY' | 'WATCHLIST_FALLING' | 'NEUTRAL';
+  // Pine Script v6 (VCP BBW Squeeze Breakout + Locked Fib)
+  bbwPct: number | null;
+  bbwNewLow: boolean;
+  squeezeActive: boolean;
+  squeezeTimes: string[];
+  emaTrendOk: boolean;
+  hasEnoughForEma200: boolean;
+  volRatio20: number | null;
+  volOk20: boolean;
+  pineBreakoutCond: boolean;
+  vcpMonitorState: VcpMonitorState;
+  lockedBreakout: LockedFibBreakout | null;
+  barsSinceLastBreakout: number | null;
+  rr1272: number | null;
+  rr1618: number | null;
+  rr2000: number | null;
+  breakoutMarkers: BreakoutMarker[];
 }
 
 export interface PositionSizeResult {

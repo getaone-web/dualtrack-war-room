@@ -1,6 +1,8 @@
-import { CheckCircle, MagnifyingGlass, Warning } from '@phosphor-icons/react';
+import { CheckCircle, Lightning, MagnifyingGlass, Warning } from '@phosphor-icons/react';
 import { useMemo, useState } from 'react';
 import { computeSectorConcentration } from '../engine/signalEngine';
+import { analyzeVcpBollingerFib } from '../engine/vcpTechnicalEngine';
+import { fetchHistoricalCandles } from '../services/quoteService';
 import type {
   ColorConvention,
   MarketRegime,
@@ -8,6 +10,7 @@ import type {
   RightSidePoolItem,
   UnifiedStockSignal,
   VcpFourWeekEntry,
+  VcpTechnicalAnalysis,
 } from '../types/warRoom';
 import { formatPct, formatPrice, getDeltaColorClass } from '../utils/formatters';
 import { PriceThermometer } from './PriceThermometer';
@@ -18,6 +21,9 @@ interface RightSideVcpViewProps {
   vcpFourWeek: VcpFourWeekEntry[];
   regime: MarketRegime;
   colorConvention: ColorConvention;
+  gasUrl: string;
+  gasToken: string;
+  workerUrl: string;
   onSelectSymbol: (symbol: string) => void;
 }
 
@@ -29,12 +35,18 @@ export function RightSideVcpView({
   vcpFourWeek,
   regime,
   colorConvention,
+  gasUrl,
+  gasToken,
+  workerUrl,
   onSelectSymbol,
 }: RightSideVcpViewProps) {
   const [subView, setSubView] = useState<SubView>('alerts');
   const [marketFilter, setMarketFilter] = useState<'ALL' | 'US' | 'TW'>('ALL');
   const [poolStatusFilter, setPoolStatusFilter] = useState<'ALL' | PoolStatusCategory>('ALL');
   const [query, setQuery] = useState('');
+  const [scanMap, setScanMap] = useState<Record<string, VcpTechnicalAnalysis>>({});
+  const [isScanning, setIsScanning] = useState(false);
+  const [scanTimestamp, setScanTimestamp] = useState<string | null>(null);
 
   const qualifiedSignals = useMemo(
     () =>
@@ -51,6 +63,42 @@ export function RightSideVcpView({
     [qualifiedSignals]
   );
   const overConcentrated = sectorConcentration.filter((c) => c.exceedsCap);
+
+  const handleBatchScan = async () => {
+    if (isScanning || qualifiedSignals.length === 0) return;
+    setIsScanning(true);
+    try {
+      const next: Record<string, VcpTechnicalAnalysis> = { ...scanMap };
+      for (let i = 0; i < qualifiedSignals.length; i += 2) {
+        const chunk = qualifiedSignals.slice(i, i + 2);
+        await Promise.all(
+          chunk.map(async (s) => {
+            const res = await fetchHistoricalCandles(s.symbol, 'daily', {
+              gasUrl,
+              gasToken,
+              workerUrl,
+            });
+            if (res.candles.length > 0) {
+              const analyzed = analyzeVcpBollingerFib(res.candles, {
+                sheetPivot: s.rightAlert?.pivotPrice,
+                sheetStop: s.rightAlert?.stopLossPrice,
+              });
+              if (analyzed) next[s.symbol] = analyzed;
+            }
+          })
+        );
+        setScanMap({ ...next });
+        if (i + 2 < qualifiedSignals.length) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+      setScanTimestamp(
+        new Date().toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit' })
+      );
+    } finally {
+      setIsScanning(false);
+    }
+  };
 
   const filteredFourWeek = useMemo(
     () =>
@@ -146,20 +194,39 @@ export function RightSideVcpView({
       {/* SubView 1: 10 Qualified VCP Breakout Alerts */}
       {subView === 'alerts' && (
         <div className="space-y-4">
-          {/* Sub-sector concentration cap check (<= 2 per sector) */}
+          {/* Sub-sector concentration cap check (<= 2 per sector) + Pine v6 Batch Scan */}
           <div className="bento-subtle px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-[var(--ink-secondary)]">
-              細分族群集中度檢查（單一細分族群上限 2 檔）：
-            </span>
-            {overConcentrated.length > 0 ? (
-              <span className="font-bold text-[var(--warn)]">
-                ⚠️ {overConcentrated.map((c) => `${c.sector} (${c.count}檔)`).join('、')} 超過 2 檔上限
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-[var(--ink-secondary)]">
+                細分族群集中度（上限 2 檔）：
               </span>
-            ) : (
-              <span className="font-bold text-[var(--success)]">
-                ✅ 全部族群皆符合 ≤ 2 檔分散紀律
-              </span>
-            )}
+              {overConcentrated.length > 0 ? (
+                <span className="font-bold text-[var(--warn)]">
+                  ⚠️ {overConcentrated.map((c) => `${c.sector} (${c.count}檔)`).join('、')} 超過上限
+                </span>
+              ) : (
+                <span className="font-bold text-[var(--success)]">
+                  ✅ 全部符合 ≤ 2 檔分散紀律
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              {scanTimestamp && (
+                <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                  已掃描 {scanTimestamp}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={handleBatchScan}
+                disabled={isScanning}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                <Lightning size={14} weight="fill" aria-hidden="true" />
+                <span>{isScanning ? '掃描 K 線中...' : 'Pine v6 批次掃描 10 檔'}</span>
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -273,6 +340,29 @@ export function RightSideVcpView({
                 <p className="text-xs leading-relaxed text-[var(--ink-secondary)] line-clamp-2">
                   {alert.notes}
                 </p>
+
+                {scanMap[s.symbol] && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] border border-[var(--border)] px-2.5 py-1.5 text-[11px] tabular-nums">
+                    <span className="font-bold text-[var(--accent)]">
+                      {scanMap[s.symbol].vcpMonitorState === 'BREAKOUT'
+                        ? '🚀 突破觸發'
+                        : scanMap[s.symbol].vcpMonitorState === 'SQUEEZE_READY'
+                        ? '💎 擠壓待破'
+                        : scanMap[s.symbol].vcpMonitorState === 'BULL_CONSOLIDATING'
+                        ? '🟢 多頭整理'
+                        : '⚪ 趨勢未齊'}
+                    </span>
+                    <span>
+                      BBW分位：{scanMap[s.symbol].bbwPct !== null ? `${scanMap[s.symbol].bbwPct!.toFixed(1)}%` : '-'}
+                    </span>
+                    <span>
+                      量比：{scanMap[s.symbol].volRatio20 !== null ? `${scanMap[s.symbol].volRatio20!.toFixed(2)}x` : '-'}
+                    </span>
+                    <span>
+                      R:R：{scanMap[s.symbol].rr1618 !== null ? `1:${scanMap[s.symbol].rr1618!.toFixed(2)}` : '-'}
+                    </span>
+                  </div>
+                )}
               </article>
             );
           })}
