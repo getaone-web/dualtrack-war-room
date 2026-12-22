@@ -46,7 +46,7 @@ describe('bottleneckEngine', () => {
   it('infers source ETF from catalystTag or notes', () => {
     expect(inferSourceEtf('電網工程與輸電瓶頸 (GRID)')).toBe('GRID');
     expect(inferSourceEtf('航太發動機與維修 (ITA)')).toBe('ITA');
-    expect(inferSourceEtf('工業流體與運動控制 (PAVE)')).toBe('PAVE');
+    expect(inferSourceEtf('工業流體與運動控制 (PAVE)', 'PAVE代表股，工業與航太流體控制龍頭')).toBe('PAVE');
     expect(inferSourceEtf('固態電池')).toBe('OTHER');
   });
 

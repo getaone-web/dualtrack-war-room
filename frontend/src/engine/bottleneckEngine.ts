@@ -44,10 +44,14 @@ export function isPlaceholderSymbol(raw: string): boolean {
 }
 
 export function inferSourceEtf(catalystTag: string, notes = ''): BottleneckEtfTag {
-  const text = `${catalystTag} ${notes}`.toUpperCase();
-  if (/\(GRID\)|\bGRID\b|電網|配電|輸電/.test(text)) return 'GRID';
-  if (/\(ITA\)|\bITA\b|航太|國防|軍工|衛星/.test(text)) return 'ITA';
-  if (/\(PAVE\)|\bPAVE\b|工業|自動化|基建|流體/.test(text)) return 'PAVE';
+  const tagUpper = String(catalystTag || '').toUpperCase();
+  const combined = `${tagUpper} ${String(notes || '').toUpperCase()}`;
+  if (/\(GRID\)|\bGRID\b/.test(combined)) return 'GRID';
+  if (/\(ITA\)|\bITA\b/.test(combined)) return 'ITA';
+  if (/\(PAVE\)|\bPAVE\b/.test(combined)) return 'PAVE';
+  if (/電網|配電|輸電/.test(combined)) return 'GRID';
+  if (/航太|國防|軍工|衛星/.test(combined)) return 'ITA';
+  if (/工業|自動化|基建|流體/.test(combined)) return 'PAVE';
   return 'OTHER';
 }
 

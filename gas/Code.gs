@@ -420,10 +420,13 @@ function isPlaceholderSymbol_(raw) {
 }
 
 function inferSourceEtf_(catalystTag, notes) {
-  const text = (String(catalystTag || '') + ' ' + String(notes || '')).toUpperCase();
-  if (/\(GRID\)|\bGRID\b|電網|配電|輸電/.test(text)) return 'GRID';
-  if (/\(ITA\)|\bITA\b|航太|國防|軍工|衛星/.test(text)) return 'ITA';
-  if (/\(PAVE\)|\bPAVE\b|工業|自動化|基建|流體/.test(text)) return 'PAVE';
+  const combined = (String(catalystTag || '') + ' ' + String(notes || '')).toUpperCase();
+  if (/\(GRID\)|\bGRID\b/.test(combined)) return 'GRID';
+  if (/\(ITA\)|\bITA\b/.test(combined)) return 'ITA';
+  if (/\(PAVE\)|\bPAVE\b/.test(combined)) return 'PAVE';
+  if (/電網|配電|輸電/.test(combined)) return 'GRID';
+  if (/航太|國防|軍工|衛星/.test(combined)) return 'ITA';
+  if (/工業|自動化|基建|流體/.test(combined)) return 'PAVE';
   return 'OTHER';
 }
 
@@ -839,6 +842,32 @@ function computePineAndRsForSymbol_(symbol, benchCandles) {
       ? '多頭整理'
       : '趨勢未齊';
 
+  let washoutReclaim = false;
+  if (last >= 25) {
+    let prior20Low = Infinity;
+    for (let j = last - 25; j < last - 5; j++) {
+      if (lows[j] < prior20Low) prior20Low = lows[j];
+    }
+    let brokeBelow = false;
+    for (let j = last - 5; j <= last; j++) {
+      if (lows[j] < prior20Low) { brokeBelow = true; break; }
+    }
+    if (brokeBelow && closes[last] > prior20Low) {
+      washoutReclaim = true;
+    }
+  }
+
+  const sheetStateLabel =
+    vcpMonitorState === 'BREAKOUT'
+      ? '突破觸發'
+      : vcpMonitorState === 'SQUEEZE_READY'
+      ? '擠壓待破'
+      : vcpMonitorState === 'BULL_CONSOLIDATING'
+      ? '多頭整理'
+      : washoutReclaim
+      ? '破底翻'
+      : '';
+
   const ret20 = calcTrailingRet_(candles, 20);
   const ret60 = calcTrailingRet_(candles, 60);
   const bench20 = calcTrailingRet_(benchCandles, 20);
@@ -867,6 +896,7 @@ function computePineAndRsForSymbol_(symbol, benchCandles) {
     pineBreakoutCond: lastBreakoutCond,
     vcpMonitorState: vcpMonitorState,
     stateLabel: stateLabel,
+    sheetStateLabel: sheetStateLabel,
     rr1618: rr1618,
   };
 }
@@ -992,11 +1022,24 @@ function updateBottleneckSheetTechnicals_() {
     sheet.getRange(rowNum, cRs + 1).setValue(m.rsText);
     sheet.getRange(rowNum, cBbw + 1).setValue(m.bbwPct != null ? m.bbwPct.toFixed(1) + '%' : '—');
     sheet.getRange(rowNum, cVol + 1).setValue(m.volRatio20 != null ? m.volRatio20.toFixed(2) + 'x' : '—');
-    sheet.getRange(rowNum, cState + 1).setValue(m.stateLabel);
+
+    const stateCell = sheet.getRange(rowNum, cState + 1);
+    const dv = stateCell.getDataValidation();
+    let allowedList = [];
+    if (dv && dv.getCriteriaType() === SpreadsheetApp.DataValidationCriteria.VALUE_IN_LIST) {
+      allowedList = dv.getCriteriaValues()[0] || [];
+    }
+    if (m.sheetStateLabel && (allowedList.length === 0 || allowedList.indexOf(m.sheetStateLabel) >= 0)) {
+      stateCell.setValue(m.sheetStateLabel);
+    } else {
+      stateCell.clearContent();
+    }
+
     sheet.getRange(rowNum, cRr + 1).setValue(m.rr1618 != null ? '1 : ' + m.rr1618.toFixed(2) : '尚未突破');
     updatedCount++;
   }
 
+  SpreadsheetApp.flush();
   return { updatedCount: updatedCount, updatedAt: new Date().toISOString() };
 }
 
